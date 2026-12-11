@@ -164,8 +164,83 @@ Create the name of the service account to use
 {{- end -}}
 {{- end }}
 
+{{- define "spire-server.upstream-ejbca-secret" -}}
+{{- $root := . }}
+{{- with .Values.upstreamAuthority.ejbca -}}
+{{- if eq (.secret.create | toString) "true" -}}
+{{ include "spire-server.fullname" $root }}-upstream-ejbca
+{{- else -}}
+{{ default (include "spire-server.fullname" $root) .secret.name }}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
 {{- define "spire-controller-manager.fullname" -}}
 {{ include "spire-server.fullname" . | trimSuffix "-server" }}-controller-manager
+{{- end }}
+
+{{/*
+Name of the chart-generated Secret holding the inline kubeConfigs entries.
+*/}}
+{{- define "spire-server.kubeconfigs-secret-name" -}}
+{{ include "spire-server.fullname" . }}-kubeconfigs
+{{- end }}
+
+{{/*
+Path of the staged jwt-svid exec plugin binary inside the shared plugins volume. Used both as the
+init-container copy target and as the exec kubeconfig command, so the two must stay in sync.
+*/}}
+{{- define "spire-server.jwt-svid-exec-binary-path" -}}
+/plugins/jwt-svid-exec
+{{- end }}
+
+{{- define "spire-server.jwt-svid-exec-kubeconfig" -}}
+{{- $jwtSVIDExec := .jwtSVIDExec -}}
+{{- $root := .root -}}
+{{- $spiffeID := $root.Values.jwtSVIDExecConfig.spiffeID -}}
+{{- if not $spiffeID -}}
+{{- fail "jwtSVIDExecConfig.spiffeID is required when a kubeConfigs entry uses jwtSVIDExec" -}}
+{{- end -}}
+{{- $chartTD := include "spire-lib.trust-domain" $root -}}
+{{- if hasPrefix "/" $spiffeID -}}
+{{- $spiffeID = printf "spiffe://%s%s" $chartTD $spiffeID -}}
+{{- else if hasPrefix "spiffe://" $spiffeID -}}
+{{- $idTD := $spiffeID | trimPrefix "spiffe://" | splitList "/" | first -}}
+{{- if ne $idTD $chartTD -}}
+{{- fail (printf "jwtSVIDExecConfig.spiffeID trust domain %q must match the chart trust domain %q" $idTD $chartTD) -}}
+{{- end -}}
+{{- else -}}
+{{- fail (printf "jwtSVIDExecConfig.spiffeID %q must be a spiffe:// URI or a path starting with \"/\"" $spiffeID) -}}
+{{- end -}}
+apiVersion: v1
+kind: Config
+clusters:
+- name: cluster
+  cluster:
+    server: {{ $jwtSVIDExec.server | quote }}
+    certificate-authority-data: {{ $jwtSVIDExec.certificateAuthorityData | quote }}
+users:
+- name: spiffe
+  user:
+    exec:
+      apiVersion: client.authentication.k8s.io/v1
+      command: {{ include "spire-server.jwt-svid-exec-binary-path" $root }}
+      interactiveMode: Never
+      env:
+      - name: SPIFFE_JWT_SOURCE
+        value: "server-admin-api"
+      - name: SPIRE_SERVER_SOCKET
+        value: "unix:///tmp/spire-server/private/api.sock"
+      - name: SPIFFE_ID
+        value: {{ $spiffeID | quote }}
+      - name: SPIFFE_JWT_AUDIENCE
+        value: {{ $jwtSVIDExec.audience | default "k8s" | quote }}
+contexts:
+- name: cluster
+  context:
+    cluster: cluster
+    user: spiffe
+current-context: cluster
 {{- end }}
 
 {{- define "spire-server.serviceAccountAllowedList" }}
@@ -182,6 +257,38 @@ Create the name of the service account to use
 {{-   $list | toJson }}
 {{- else }}
 [{{ printf "%s:%s-agent" $releaseNamespace .Release.Name | quote }}]
+{{- end }}
+{{- end }}
+
+{{/*
+Renders one extra k8s_psat cluster "<cluster>/<key>" per podAgents entry. Pod-based agents
+(brokers, CI runners) share the parent cluster's API server but get agent IDs keyed by pod UID,
+so they never collide with the parent's DaemonSet agents, which stay keyed by node UID.
+use_pod_uid_for_agent_id is forced on and cannot be overridden. Unset audience and label keys
+are inherited from the parent cluster. serviceAccountAllowList is not inherited: the parent's
+list names the DaemonSet agent, which must not be allowed to attest as a pod agent. Entries
+without a namespace get the release namespace.
+*/}}
+{{- define "spire-server.podAgentsClusters" }}
+{{- $parent := . }}
+{{- range $key, $agent := .podAgents }}
+{{- $agent = default dict $agent }}
+{{- if empty $agent.serviceAccountAllowList }}
+{{- fail (printf "podAgents.%s of cluster %s: serviceAccountAllowList must not be empty" $key $parent.cluster) }}
+{{- end }}
+{{- $serviceAccounts := list }}
+{{- range $agent.serviceAccountAllowList }}
+{{- $serviceAccounts = append $serviceAccounts (ternary . (printf "%s:%s" $parent.namespace .) (contains ":" .)) }}
+{{- end }}
+        - {{ printf "%s/%s" $parent.cluster $key | quote }}:
+            {{- with $parent.kubeConfigFile }}
+            kube_config_file: {{ . }}
+            {{- end }}
+            service_account_allow_list: {{ toJson $serviceAccounts }}
+            use_pod_uid_for_agent_id: true
+            audience: {{ toJson (ternary $agent.audience $parent.audience (hasKey $agent "audience")) }}
+            allowed_node_label_keys: {{ toJson (ternary $agent.allowedNodeLabelKeys $parent.allowedNodeLabelKeys (hasKey $agent "allowedNodeLabelKeys")) }}
+            allowed_pod_label_keys: {{ toJson (ternary $agent.allowedPodLabelKeys $parent.allowedPodLabelKeys (hasKey $agent "allowedPodLabelKeys")) }}
 {{- end }}
 {{- end }}
 
@@ -226,14 +333,35 @@ Create the name of the service account to use
 {{- end }}
 {{- end }}
 
+{{- define "spire-server.datastore-is-postgres" -}}
+{{- or (eq .Values.dataStore.sql.databaseType "postgres") (eq .Values.dataStore.sql.databaseType "aws_postgres") -}}
+{{- end }}
+
+{{- define "spire-server.datastore-postgres-passwordless" -}}
+{{- $isPostgres := eq (include "spire-server.datastore-is-postgres" .) "true" -}}
+{{- and $isPostgres (eq .Values.dataStore.sql.password "") (not .Values.dataStore.sql.externalSecret.enabled) -}}
+{{- end }}
+
+{{- define "spire-server.datastore-postgres-ro-passwordless" -}}
+{{- $isPostgres := eq (include "spire-server.datastore-is-postgres" .) "true" -}}
+{{- and $isPostgres (eq .Values.dataStore.sql.readOnly.password "") (not .Values.dataStore.sql.readOnly.externalSecret.enabled) -}}
+{{- end }}
+
 {{- define "spire-server.datastore-config" }}
 {{- $config := dict }}
 {{- $pw := "" }}
 {{- $ropw := "" }}
 {{- if eq .Values.dataStore.sql.databaseType "sqlite3" }}
   {{- $_ := set $config "database_type" "sqlite3" }}
+  {{- if .Values.dataStore.sql.inMemory }}
+  {{- /* cache=shared is not optional: without it every pooled connection opens its own
+         empty database, so the server silently loses every write it did not make itself. */}}
+  {{- $query := include "spire-server.config-sqlite-query" (concat (list (dict "mode" "memory") (dict "cache" "shared")) .Values.dataStore.sql.options) }}
+  {{- $_ := set $config "connection_string" (printf "memdb%s" $query) }}
+  {{- else }}
   {{- $query := include "spire-server.config-sqlite-query" .Values.dataStore.sql.options }}
   {{- $_ := set $config "connection_string" (printf "%s%s" .Values.dataStore.sql.file $query) }}
+  {{- end }}
 {{- else if or (eq .Values.dataStore.sql.databaseType "mysql") (eq .Values.dataStore.sql.databaseType "aws_mysql") (eq .Values.dataStore.sql.databaseType "gcp_mysql_sa_iam") }}
   {{- if eq .Values.dataStore.sql.databaseType "mysql" }}
   {{-   $_ := set $config "database_type" "mysql" }}
@@ -267,18 +395,32 @@ Create the name of the service account to use
 {{- else if or (eq .Values.dataStore.sql.databaseType "postgres") (eq .Values.dataStore.sql.databaseType "aws_postgres") }}
   {{- if eq .Values.dataStore.sql.databaseType "postgres" }}
   {{-   $_ := set $config "database_type" "postgres" }}
-  {{-   $pw = " password=${DBPW}" }}
-  {{-   $ropw = " password=${RODBPW}" }}
   {{- else }}
   {{-   $_ := set $config "database_type" (list (dict "aws_postgres" (dict "region" .Values.dataStore.sql.region))) }}
   {{- end }}
+  {{- if ne (include "spire-server.datastore-postgres-passwordless" .) "true" }}
+  {{-   $pw = " password=${DBPW}" }}
+  {{- end }}
+  {{- if ne (include "spire-server.datastore-postgres-ro-passwordless" .) "true" }}
+  {{-   $ropw = " password=${RODBPW}" }}
+  {{- end }}
+  {{- $sslPaths := "" }}
+  {{- if ne .Values.dataStore.sql.rootCAPath "" }}
+  {{-   $sslPaths = printf "%s sslrootcert=%s" $sslPaths .Values.dataStore.sql.rootCAPath }}
+  {{- end }}
+  {{- if ne .Values.dataStore.sql.clientCertPath "" }}
+  {{-   $sslPaths = printf "%s sslcert=%s" $sslPaths .Values.dataStore.sql.clientCertPath }}
+  {{- end }}
+  {{- if ne .Values.dataStore.sql.clientKeyPath "" }}
+  {{-   $sslPaths = printf "%s sslkey=%s" $sslPaths .Values.dataStore.sql.clientKeyPath }}
+  {{- end }}
   {{- $port := int .Values.dataStore.sql.port | default 5432 }}
   {{- $options:= include "spire-server.config-postgresql-options" .Values.dataStore.sql.options }}
-  {{- $_ := set $config "connection_string" (printf "dbname=%s user=%s%s host=%s port=%d%s" .Values.dataStore.sql.databaseName .Values.dataStore.sql.username $pw .Values.dataStore.sql.host $port $options) }}
+  {{- $_ := set $config "connection_string" (printf "dbname=%s user=%s%s host=%s port=%d%s%s" .Values.dataStore.sql.databaseName .Values.dataStore.sql.username $pw .Values.dataStore.sql.host $port $options $sslPaths) }}
   {{- if .Values.dataStore.sql.readOnly.enabled }}
   {{-   $roPort := int .Values.dataStore.sql.readOnly.port | default 5432 }}
   {{-   $roOptions:= include "spire-server.config-postgresql-options" .Values.dataStore.sql.readOnly.options }}
-  {{-   $_ := set $config "ro_connection_string" (printf "dbname=%s user=%s%s host=%s port=%d%s" .Values.dataStore.sql.readOnly.databaseName .Values.dataStore.sql.readOnly.username $ropw .Values.dataStore.sql.readOnly.host $roPort $roOptions) }}
+  {{-   $_ := set $config "ro_connection_string" (printf "dbname=%s user=%s%s host=%s port=%d%s%s" .Values.dataStore.sql.readOnly.databaseName .Values.dataStore.sql.readOnly.username $ropw .Values.dataStore.sql.readOnly.host $roPort $roOptions $sslPaths) }}
   {{- end }}
 {{- else }}
   {{- fail "Unsupported database type" }}
@@ -369,9 +511,14 @@ The code below determines what connection type should be used.
 
 {{- define "spire-server.test.federation-ingress-args" }}
 {{-   $args := list }}
-{{-   $host := include "spire-lib.ingress-calculated-name" (dict "Values" .Values "ingress" .Values.federation.ingress) }}
-{{-   if gt (len .Values.federation.ingress.tls) 0 }}
-{{-     $host = index (index (index .Values.federation.ingress.tls 0) "hosts") 0 }}
+{{-   $host := "" }}
+{{-   if .host }}
+{{-     $host = .host }}
+{{-   else }}
+{{-     $host = include "spire-lib.ingress-calculated-name" (dict "Values" .Values "ingress" .Values.federation.ingress) }}
+{{-     if gt (len .Values.federation.ingress.tls) 0 }}
+{{-       $host = index (index (index .Values.federation.ingress.tls 0) "hosts") 0 }}
+{{-     end }}
 {{-   end }}
 {{-   if dig "tests" "tls" "enabled" false .Values }}
 {{-     if ne (len (dig "tests" "tls" "customCA" "" .Values)) 0 }}
@@ -412,12 +559,27 @@ The code below determines what connection type should be used.
 {{-   default .Values.caSubject.commonName $g }}
 {{- end }}
 
+{{- define "spire-server.external-server-subject-kind" -}}
+{{-   $kind := .Values.externalServerSubject.kind | default "User" }}
+{{-   if not (has $kind (list "User" "Group" "ServiceAccount")) }}
+{{-     fail (printf "Unknown externalServerSubject.kind: %s (must be \"User\", \"Group\", or \"ServiceAccount\")" $kind) }}
+{{-   end }}
+{{-   $kind }}
+{{- end }}
+
 {{- define "spire-server.subject" }}
 subjects:
 {{-   if .Values.externalServer }}
+{{-     $kind := include "spire-server.external-server-subject-kind" . }}
+{{-     if eq $kind "ServiceAccount" }}
+- kind: ServiceAccount
+  name: {{ .Values.externalServerSubject.name | quote }}
+  namespace: {{ .Values.externalServerSubject.namespace | default (include "spire-server.namespace" .) | quote }}
+{{-     else }}
 - apiGroup: rbac.authorization.k8s.io
-  kind: User
-  name: spire-root
+  kind: {{ $kind }}
+  name: {{ .Values.externalServerSubject.name | quote }}
+{{-     end }}
 {{-   else }}
 - kind: ServiceAccount
   name: {{ include "spire-server.serviceAccountName" . }}
@@ -437,4 +599,32 @@ subjects:
 {{-     end }}
 {{-   end }}
 {{-   toYaml $podSecurityContext }}
+{{- end }}
+
+{{- define "spire-server.identity-exchange-spiffe-prefix" -}}
+{{-   $cn := "" }}
+{{-   if .Values.nodeAttestor.x509POP.addClusterName.spiffePrefix }}
+{{-     $cn = printf "/%s" (include "spire-lib.cluster-name" .) }}
+{{-   end }}
+{{-   replace "${HELM_ADD_CLUSTER_NAME}" $cn .Values.nodeAttestor.x509POP.spiffePrefix }}
+{{- end }}
+
+{{/*
+The x509pop group prefix for the spire-identity-exchange. It is the x509pop spiffe prefix
+(including the cluster name when enabled) without its leading slash and with a trailing slash.
+*/}}
+{{- define "spire-server.identity-exchange-group-prefix" -}}
+{{-   $prefix := include "spire-server.identity-exchange-spiffe-prefix" . | trimPrefix "/" }}
+{{-   if not (hasSuffix "/" $prefix) }}
+{{-     $prefix = printf "%s/" $prefix }}
+{{-   end }}
+{{-   $prefix }}
+{{- end }}
+
+{{/*
+The x509pop group the spire-identity-exchange agents are placed in. Scoped by the spiffe prefix so
+that it is cluster specific.
+*/}}
+{{- define "spire-server.identity-exchange-group" -}}
+{{-   printf "%sspire-identity-exchange" (include "spire-server.identity-exchange-group-prefix" .) }}
 {{- end }}

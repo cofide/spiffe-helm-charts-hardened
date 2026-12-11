@@ -17,12 +17,12 @@ global:
     bundleConfigMap: ""
     ## @param global.spire.clusterName The name of the k8s cluster for Spire install
     clusterName: example-cluster
-    ## @param global.spire.jwtIssuer The issuer for Spire JWT tokens. Defaults to oidc-discovery.$trustDomain if unset
+    ## @param global.spire.jwtIssuer Issuer URL used for both the JWT-SVID `iss` claim minted by spire-server and the `issuer` field advertised by the OIDC discovery document. Defaults to oidc-discovery.$trustDomain if unset
     jwtIssuer: ""
     ## @param global.spire.trustDomain The trust domain for Spire install
     trustDomain: example.org
-    ## @param global.spire.upstreamServerAddress Set what address to use for the upstream server when using nested spire
-    upstreamServerAddress: ""
+    ## @param global.spire.upstreamSpireAddress Set what address to use for the upstream server when using nested spire
+    upstreamSpireAddress: ""
 
     ## @param global.spire.caSubject.country Country for Spire server CA
     ## @param global.spire.caSubject.organization Organization for Spire server CA
@@ -84,6 +84,22 @@ global:
     ## @param global.spire.ingressControllerType Specify what type of ingress controller you're using to add the necessary annotations accordingly. If blank, autodetection is attempted. If other, no annotations will be added. Must be one of [ingress-nginx, openshift, other, ""].
     ingressControllerType: ""
 
+    ## Gateway API reference settings shared across charts. Only the values needed
+    ## by other charts to attach their routes/ListenerSets to the shared Gateway
+    ## live here; the Gateway object itself is configured under the top-level
+    ## `gatewayAPI.gateway` block of this (umbrella) chart. Gateway API support is
+    ## independent of ingress and can be enabled alongside it.
+    gatewayAPI:
+      ## @param global.spire.gatewayAPI.manageListenerSets Default policy for whether services render a ListenerSet for their SNI listener. Each service may override via its gatewayAPI.listenerSet.enabled.
+      manageListenerSets: true
+      gateway:
+        ## @param global.spire.gatewayAPI.gateway.name Name of the shared Gateway object that routes and ListenerSets attach to
+        name: spire
+        ## @param global.spire.gatewayAPI.gateway.namespace Namespace of the shared Gateway object. Defaults to the release namespace if blank.
+        namespace: ""
+        ## @param global.spire.gatewayAPI.gateway.port Port the shared Gateway listens on. ListenerSet listeners must match this.
+        port: 443
+
     tools:
       kubectl:
         ## @param global.spire.tools.kubectl.tag Set to force the tag to use for all kubectl instances
@@ -128,6 +144,53 @@ global:
 #        # -- Allows to install the PodMonitor in another namespace then the spire components are installed into.
 #        namespace: "kube-prometheus-system"
 #        labels: {}
+
+## @section Extra manifests
+##
+## @param extraManifests [array] Extra objects to deploy with the release. Each entry is a map or a string and renders through tpl.
+extraManifests: []
+# - apiVersion: networking.k8s.io/v1
+#   kind: NetworkPolicy
+#   metadata:
+#     name: spire-server-allow-agents
+#     namespace: '{{ .Release.Namespace }}'
+
+## @section Gateway API parameters
+## Configuration for the optional shared Gateway object managed by this umbrella
+## chart. The Gateway is rendered here (rather than in a subchart) so it exists
+## even when spire-server is disabled. name/namespace/port come from
+## global.spire.gatewayAPI.gateway; className and listener policy are local.
+##
+gatewayAPI:
+  gateway:
+    ## @param gatewayAPI.gateway.enabled Render the shared Gateway object
+    enabled: false
+    ## @param gatewayAPI.gateway.className gatewayClassName for the shared Gateway (e.g. "eg"). Required when enabled.
+    className: ""
+    ## @param gatewayAPI.gateway.annotations [object] Annotations for the Gateway object
+    annotations: {}
+    ## @param gatewayAPI.gateway.infrastructure [object] Metadata (labels/annotations) propagated to the provisioned Gateway Service/Deployment. Use for cloud LB annotations, e.g. internal NLB.
+    infrastructure: {}
+    ## @param gatewayAPI.gateway.allowedListenersNamespaces From which namespaces ListenerSets may attach to the Gateway. One of All, Same, Selector.
+    allowedListenersNamespaces: All
+    ## @param gatewayAPI.gateway.allowedRoutesNamespaces From which namespaces routes may attach directly to the base listener (used when ListenerSet management is off). One of All, Same, Selector.
+    allowedRoutesNamespaces: All
+    ## @param gatewayAPI.gateway.extraListeners [array] Additional listeners to add to the Gateway
+    extraListeners: []
+
+## @section Grafana dashboard parameters
+##
+grafanaDashboards:
+  ## @param grafanaDashboards.namespace Namespace for the dashboard ConfigMaps. Defaults to the release namespace.
+  namespace: ""
+  ## @param grafanaDashboards.labels [object] Labels the Grafana sidecar uses to discover dashboards
+  labels:
+    grafana_dashboard: "1"
+  ## @param grafanaDashboards.annotations [object] Annotations for the dashboard ConfigMaps, e.g. grafana_folder
+  annotations: {}
+  spireServer:
+    ## @param grafanaDashboards.spireServer.enabled Render a ConfigMap holding the SPIRE Server Grafana dashboard for the Grafana dashboard sidecar to load
+    enabled: false
 
 ## subcharts
 
@@ -243,3 +306,41 @@ spike-nexus:
 spike-pilot:
   ## @param spike-pilot.enabled Enables deployment of SPIKE Pilot (Not for production)
   enabled: false
+
+spire-identity-exchange:
+  ## @param spire-identity-exchange.enabled Enables deployment of the SPIRE Identity Exchange (Not for production)
+  enabled: false
+  ## @param spire-identity-exchange.nameOverride Overrides the name of the SPIRE Identity Exchnage
+  nameOverride: identity-exchange
+
+## @section spiffefs parameters
+## Parameter values for spiffefs. Also deploys the spiffefs-csi-driver instance below.
+## Requires spire-agent.sockets.broker.enabled, spire-agent.sockets.broker.mountOnHost, and
+## spiffefs enabled under spire-agent.brokerAPI.brokers, spire-agent.workloadAttestors.k8s.brokerAPI.brokers
+## and spire-server.controllerManager.identities.clusterSPIFFEIDs.
+##
+spiffefs:
+  ## @param spiffefs.enabled Enables deployment of spiffefs and its spiffe-csi-driver instance. This feature is experimental.
+  enabled: false
+
+## @section spiffefs SPIFFE CSI Driver parameters
+## Parameter values for the spiffe-csi-driver instance that publishes the spiffefs filesystem
+##
+spiffefs-csi-driver:
+  ## @param spiffefs-csi-driver.pluginName The plugin name for the spiffefs CSI driver instance
+  pluginName: spiffefs.csi.spiffe.io
+  ## @param spiffefs-csi-driver.agentSocketPath Only its directory is used. That directory is published to workloads and must be the parent of spiffefs.mountPath, never the mount point itself: publishing the mount point ties workloads to one filesystem instance, which is orphaned when spiffefs restarts.
+  agentSocketPath: /run/spire/k8s/spiffefs/private
+  ## @param spiffefs-csi-driver.agentSocketMountPropagation spiffefs remounts its filesystem when it restarts, so this instance has to receive mounts from the host rather than hold a stale bind mount.
+  agentSocketMountPropagation: HostToContainer
+  ## @param spiffefs-csi-driver.recursiveBind Publishes the spiffefs filesystem mounted beneath the socket directory, and follows it as spiffefs remounts it.
+  recursiveBind: true
+  workloadMountPropagationPolicy:
+    ## @param spiffefs-csi-driver.workloadMountPropagationPolicy.enabled Rejects workloads whose spiffefs mount would go stale when spiffefs restarts
+    enabled: true
+    mutate:
+      ## @param spiffefs-csi-driver.workloadMountPropagationPolicy.mutate.enabled Sets mountPropagation for workloads that leave it unset, where the cluster supports MutatingAdmissionPolicy
+      enabled: true
+  healthChecks:
+    ## @param spiffefs-csi-driver.healthChecks.port The port where the spiffefs CSI driver health checks are exposed
+    port: 9811

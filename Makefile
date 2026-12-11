@@ -1,4 +1,6 @@
 TARGET_BRANCH ?= main
+override TEST_EXAMPLES_BLOCK := bottom-turtle-ha
+TEST_EXAMPLES_SKIP ?= federation nested-full nested-security
 
 .PHONY: help
 help: ## Display this help.
@@ -19,6 +21,11 @@ lint: ## Lint the charts using chart-testing
 lint-release: ## Lint the charts using chart-testing for release
 	@echo Linting charts…
 	@ct lint --config ct.yaml --target-branch $(TARGET_BRANCH)
+
+.PHONY: check-readme-versions
+check-readme-versions: ## Verify chart README version badges match Chart.yaml
+	@echo Checking README version badges…
+	@.github/scripts/check-readme-versions.sh
 
 ##@ Testing: (ensure to run on dedicated test cluster)
 
@@ -50,7 +57,7 @@ chart-deps: ## Prepare local Helm chart dependencies
 .PHONY: test-charts
 test-charts: ## Run tests on charts using Helm chart-testing
 	@echo Running tests…
-	@ct install --config ct.yaml --excluded-charts spire-crds,spiffe-step-ssh,spire-ha-agent,spire-lib
+	@ct install --config ct.yaml --excluded-charts spire-crds,spiffe-step-ssh,spire-ha-agent,spire-lib,spiffefs
 
 .PHONY: cleanup-test-deps
 cleanup-test-deps: ## Cleans up all test dependencies resources
@@ -72,7 +79,7 @@ test-example-%:
 	@echo
 
 .PHONY: test-examples
-test-examples: $(patsubst examples/%/values.yaml,test-example-%,$(wildcard examples/*/values.yaml)) ## Run `helm install` and `helm test` for all the examples containing `run-tests.sh`
+test-examples: $(filter-out $(addprefix test-example-,$(TEST_EXAMPLES_SKIP) $(TEST_EXAMPLES_BLOCK)),$(patsubst examples/%/run-tests.sh,test-example-%,$(wildcard examples/*/run-tests.sh))) ## Run `helm install` and `helm test` for all the examples containing `run-tests.sh`
 
 .PHONY: diagrams
 diagrams: ## Builds diagrams

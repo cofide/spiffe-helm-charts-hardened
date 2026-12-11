@@ -10,6 +10,7 @@ on:
       - '.github/tests/**/*.yaml'
       - '.github/tests/**/*.sh'
       - '.github/tests/**/*.json'
+      - '.github/scripts/check-readme-versions.sh'
       - 'examples/**/*.yaml'
       - 'helm-docs.sh'
 
@@ -30,9 +31,9 @@ jobs:
     strategy:
       matrix:
         k8s:
-          - v1.33.7
-          - v1.34.3
-          - v1.35.1
+          - v1.34.8
+          - v1.35.5
+          - v1.36.1
 
     steps:
       - run: 'echo "Skipping tests"'
@@ -43,7 +44,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v6.0.3
+        uses: actions/checkout@v7.0.1
 
       - id: set-matrix-example
         name: Collect all examples
@@ -74,9 +75,9 @@ jobs:
     strategy:
       matrix:
         k8s:
-          - v1.33.7
-          - v1.34.3
-          - v1.35.1
+          - v1.34.8
+          - v1.35.5
+          - v1.36.1
         example:
           - ${{ fromJson(needs.build-matrix.outputs.examples) }}
 
@@ -92,9 +93,9 @@ jobs:
     strategy:
       matrix:
         k8s:
-          - v1.33.7
-          - v1.34.3
-          - v1.35.1
+          - v1.34.8
+          - v1.35.5
+          - v1.36.1
         example:
           - ${{ fromJson(needs.build-matrix.outputs.integrationtests) }}
 
@@ -110,9 +111,9 @@ jobs:
     strategy:
       matrix:
         k8s:
-          - v1.33.7
-          - v1.34.3
-          - v1.35.1
+          - v1.34.8
+          - v1.35.5
+          - v1.36.1
 
     steps:
       - run: 'echo "Skipping upgrade-test"'
