@@ -260,6 +260,8 @@ jobs:
         working-directory: .github/tests
 
   openshift-test:
+    # Cofide: we don't test OpenShift on our fork, so this upstream job is skipped.
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 60
 
