@@ -61,7 +61,107 @@ entries:
     urls:
     - https://github.com/cofide/spiffe-helm-charts-hardened/releases/download/spiffe-step-ssh-0.1.0/spiffe-step-ssh-0.1.0.tgz
     version: 0.1.0
+  spiffefs:
+  - annotations:
+      artifacthub.io/category: security
+      artifacthub.io/license: Apache-2.0
+      org.opencontainers.image.source: https://github.com/spiffe/helm-charts-hardened
+    apiVersion: v2
+    appVersion: 0.6.0
+    created: "2026-12-16T10:37:28.51180378Z"
+    dependencies:
+    - name: spire-lib
+      repository: file://../spire-lib
+      version: 0.4.0
+    description: 'A Helm chart to install spiffefs, a FUSE filesystem that delivers
+      SPIFFE X.509 credentials to workloads as files. '
+    digest: edb334b7625f8409ddc73b4dbb7b52a7a62c2390937d9a6ca7fab062fc41892e
+    home: https://github.com/spiffe/helm-charts-hardened/tree/main/charts/spiffefs
+    icon: https://spiffe.io/img/logos/spire/icon/color/spire-icon-color.png
+    keywords:
+    - spiffe
+    - spiffefs
+    - fuse
+    kubeVersion: '>=1.21.0-0'
+    maintainers:
+    - email: marco.franssen@gmail.com
+      name: marcofranssen
+      url: https://marcofranssen.nl
+    - email: Kevin.Fox@pnnl.gov
+      name: kfox1111
+    - email: fymemon@yahoo.com
+      name: faisal-memon
+    name: spiffefs
+    sources:
+    - https://github.com/spiffe/spiffefs
+    type: application
+    urls:
+    - https://github.com/cofide/spiffe-helm-charts-hardened/releases/download/spiffefs-0.1.1/spiffefs-0.1.1.tgz
+    version: 0.1.1
   spire:
+  - annotations:
+      artifacthub.io/category: security
+      artifacthub.io/license: Apache-2.0
+      org.opencontainers.image.source: https://github.com/spiffe/helm-charts-hardened
+    apiVersion: v2
+    appVersion: 1.16.0
+    created: "2026-12-16T10:37:28.823680207Z"
+    dependencies:
+    - name: spire-lib
+      repository: file://../spire-lib
+      version: 0.4.0
+    - condition: spire-server.enabled
+      name: spire-server
+      repository: file://./charts/spire-server
+      version: 0.1.0
+    - condition: spire-agent.enabled
+      name: spire-agent
+      repository: file://./charts/spire-agent
+      version: 0.1.0
+    - condition: spiffe-csi-driver.enabled
+      name: spiffe-csi-driver
+      repository: file://./charts/spiffe-csi-driver
+      version: 0.1.0
+    - alias: spiffefs-csi-driver
+      condition: spiffefs.enabled
+      name: spiffe-csi-driver
+      repository: file://./charts/spiffe-csi-driver
+      version: 0.1.0
+    - condition: spiffe-oidc-discovery-provider.enabled
+      name: spiffe-oidc-discovery-provider
+      repository: file://./charts/spiffe-oidc-discovery-provider
+      version: 0.1.0
+    - condition: spire-identity-exchange.enabled
+      name: spire-identity-exchange
+      repository: file://../spire-identity-exchange
+      version: 0.3.0
+    - condition: spiffefs.enabled
+      name: spiffefs
+      repository: file://../spiffefs
+      version: 0.1.1
+    description: 'A Helm chart for deploying the complete Cofide SPIRE stack including:
+      spire-server, spire-agent, spiffe-csi-driver, and spiffe-oidc-discovery-provider. '
+    digest: ed16248efe589b2f7632ba07edeb487dd514b7e53007d723d1d871696a4fbac7
+    home: https://github.com/cofide/spiffe-helm-charts-hardened/tree/main/charts/spire
+    icon: https://spiffe.io/img/logos/spire/icon/color/spire-icon-color.png
+    keywords:
+    - spiffe
+    - spire
+    - spire-server
+    - spire-agent
+    - oidc
+    - spire-controller-manager
+    kubeVersion: '>=1.21.0-0'
+    maintainers:
+    - name: Cofide
+      url: https://cofide.io
+    name: spire
+    sources:
+    - https://github.com/cofide/spiffe-helm-charts-hardened/tree/main/charts/spire
+    type: application
+    urls:
+    - https://github.com/cofide/spiffe-helm-charts-hardened/releases/download/spire-0.31.1-cofide.0/spire-0.31.1-cofide.0.tgz
+    version: 0.31.1-cofide.0
   - annotations:
       artifacthub.io/category: security
       artifacthub.io/license: Apache-2.0
@@ -1418,6 +1518,25 @@ entries:
   spire-crds:
   - apiVersion: v2
     appVersion: 0.0.1
+    created: "2026-12-16T10:37:29.048115798Z"
+    description: 'A Helm chart for deploying the Spire CRDS '
+    digest: 94dc2c95c79e5f5a38e279707e92e97b246983c05c1d618cb3685233e24a59ca
+    home: https://github.com/cofide/spiffe-helm-charts-hardened/tree/main/charts/spire-crds
+    icon: https://spiffe.io/img/logos/spire/icon/color/spire-icon-color.png
+    keywords:
+    - spire-crds
+    maintainers:
+    - name: Cofide
+      url: https://cofide.io
+    name: spire-crds
+    sources:
+    - https://github.com/cofide/spiffe-helm-charts-hardened/tree/main/charts/spire-crds
+    type: application
+    urls:
+    - https://github.com/cofide/spiffe-helm-charts-hardened/releases/download/spire-crds-0.6.1-cofide.0/spire-crds-0.6.1-cofide.0.tgz
+    version: 0.6.1-cofide.0
+  - apiVersion: v2
+    appVersion: 0.0.1
     created: "2025-08-14T10:45:17.426829853Z"
     description: 'A Helm chart for deploying the Spire CRDS '
     digest: 7644591653403f60031c215cdabec5647f6f8e7603f297a27f3e08d1c4e60b50
@@ -1462,6 +1581,35 @@ entries:
     - https://github.com/cofide/spiffe-helm-charts-hardened/releases/download/spire-crds-0.5.0-cofide.0/spire-crds-0.5.0-cofide.0.tgz
     version: 0.5.0-cofide.0
   spire-ha-agent:
+  - apiVersion: v2
+    appVersion: 0.6.0
+    created: "2026-12-16T10:37:29.334558943Z"
+    dependencies:
+    - name: spire-lib
+      repository: file://../spire-lib
+      version: 0.4.0
+    description: A Helm chart to install the SPIRE HA agent.
+    digest: 80c515dad843d51c6d8d5f79c1b388545df4f10a4d55d7cfa94c1dff5e5f8996
+    home: https://github.com/spiffe/helm-charts-hardened/tree/main/charts/spire-ha-agent
+    icon: https://spiffe.io/img/logos/spire/icon/color/spire-icon-color.png
+    keywords:
+    - spiffe
+    - spire-ha-agent
+    maintainers:
+    - email: marco.franssen@gmail.com
+      name: marcofranssen
+      url: https://marcofranssen.nl
+    - email: Kevin.Fox@pnnl.gov
+      name: kfox1111
+    - email: fymemon@yahoo.com
+      name: faisal-memon
+    name: spire-ha-agent
+    sources:
+    - https://github.com/spiffe/helm-charts-hardened/tree/main/charts/spire
+    type: application
+    urls:
+    - https://github.com/cofide/spiffe-helm-charts-hardened/releases/download/spire-ha-agent-0.5.0-cofide.0/spire-ha-agent-0.5.0-cofide.0.tgz
+    version: 0.5.0-cofide.0
   - apiVersion: v2
     appVersion: 0.0.17
     created: "2026-11-11T15:01:31.342607817Z"
@@ -1520,7 +1668,70 @@ entries:
     urls:
     - https://github.com/cofide/spiffe-helm-charts-hardened/releases/download/spire-ha-agent-0.2.0/spire-ha-agent-0.2.0.tgz
     version: 0.2.0
+  spire-identity-exchange:
+  - apiVersion: v2
+    appVersion: v0.6.0
+    created: "2026-12-16T10:37:29.596235085Z"
+    dependencies:
+    - name: spire-lib
+      repository: file://../spire-lib
+      version: 0.4.0
+    description: A Helm chart to install the SPIRE Identity Exchange.
+    digest: 754b5ae0b0481ecfe15940ca978d61b003c6acac23e4a42b9fd3ca427a116e2c
+    home: https://github.com/spiffe/helm-charts-hardened/tree/main/charts/spire-identity-exchange
+    icon: https://spiffe.io/img/logos/spire/icon/color/spire-icon-color.png
+    keywords:
+    - spiffe
+    - spire
+    - identity exchange
+    maintainers:
+    - email: marco.franssen@gmail.com
+      name: marcofranssen
+      url: https://marcofranssen.nl
+    - email: Kevin.Fox@pnnl.gov
+      name: kfox1111
+    - email: fymemon@yahoo.com
+      name: faisal-memon
+    name: spire-identity-exchange
+    sources:
+    - https://github.com/spiffe/helm-charts-hardened/tree/main/charts/spire-identity-exchange
+    type: application
+    urls:
+    - https://github.com/cofide/spiffe-helm-charts-hardened/releases/download/spire-identity-exchange-0.3.0/spire-identity-exchange-0.3.0.tgz
+    version: 0.3.0
   spire-lib:
+  - annotations:
+      artifacthub.io/category: security
+      artifacthub.io/license: Apache-2.0
+      org.opencontainers.image.source: https://github.com/spiffe/helm-charts-hardened
+    apiVersion: v2
+    appVersion: 0.1.0
+    created: "2026-12-16T10:37:29.864569559Z"
+    description: A library of helper templates for SPIRE charts.
+    digest: 628d2a64100644691c29e860e96fa279f540cc39f5b4ab91cea3c0256b2b52d8
+    home: https://github.com/spiffe/helm-charts-hardened/tree/main/charts/spire-lib
+    icon: https://spiffe.io/img/logos/spire/icon/color/spire-icon-color.png
+    keywords:
+    - spiffe
+    - spire
+    - library
+    maintainers:
+    - email: marco.franssen@gmail.com
+      name: marcofranssen
+      url: https://marcofranssen.nl
+    - email: Kevin.Fox@pnnl.gov
+      name: kfox1111
+    - email: fymemon@yahoo.com
+      name: faisal-memon
+    - email: edwbuck@gmail.com
+      name: edwbuck
+    name: spire-lib
+    sources:
+    - https://github.com/spiffe/helm-charts-hardened/tree/main/charts/spire-lib
+    type: library
+    urls:
+    - https://github.com/cofide/spiffe-helm-charts-hardened/releases/download/spire-lib-0.4.0/spire-lib-0.4.0.tgz
+    version: 0.4.0
   - annotations:
       artifacthub.io/category: security
       artifacthub.io/license: Apache-2.0
@@ -1680,4 +1891,4 @@ entries:
     urls:
     - https://github.com/cofide/spiffe-helm-charts-hardened/releases/download/spire-nested-0.26.0/spire-nested-0.26.0.tgz
     version: 0.26.0
-generated: "2026-11-12T00:20:50.982090454Z"
+generated: "2026-12-16T10:37:29.864818785Z"
