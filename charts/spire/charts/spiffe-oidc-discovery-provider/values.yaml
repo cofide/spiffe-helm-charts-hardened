@@ -59,7 +59,7 @@ spiffeHelper:
     registry: ghcr.io
     repository: spiffe/spiffe-helper
     pullPolicy: IfNotPresent
-    tag: 0.11.0
+    tag: 0.12.4
   ## @param spiffeHelper.resources [object] Resource requests and limits
   resources: {}
 
@@ -187,7 +187,7 @@ insecureScheme:
       registry: docker.io
       repository: nginxinc/nginx-unprivileged
       pullPolicy: IfNotPresent
-      tag: 1.30.0-alpine
+      tag: 1.31.7-alpine
     ## @param insecureScheme.nginx.ipMode IP modes supported by the cluster. Must be one of [ipv4, ipv6, both]
     ipMode: both
     ## @param insecureScheme.nginx.resources Resource requests and limits
@@ -203,7 +203,7 @@ insecureScheme:
       #   cpu: 100m
       #   memory: 64Mi
 
-## @param jwtIssuer Path to JWT issuer. Defaults to oidc-discovery.$trustDomain if unset
+## @param jwtIssuer Issuer URL used for the `issuer` field advertised by the OIDC discovery document. Defaults to oidc-discovery.$trustDomain if unset
 jwtIssuer: ""
 
 config:
@@ -267,6 +267,9 @@ tolerations: []
 ## @param affinity [object] Node affinity
 affinity: {}
 
+## @param topologySpreadConstraints [array] Topology spread constraints for resilience
+topologySpreadConstraints: []
+
 ## @param trustDomain Set the trust domain to be used for the SPIFFE identifiers
 trustDomain: example.org
 
@@ -297,7 +300,7 @@ telemetry:
         registry: docker.io
         repository: nginx/nginx-prometheus-exporter
         pullPolicy: IfNotPresent
-        tag: "1.5.1"
+        tag: "1.5.3"
 
       ## @param telemetry.prometheus.nginxExporter.resources [object] Resource requests and limits
       resources: {}
@@ -345,6 +348,33 @@ ingress:
   #    hosts:
   #      - oidc-discovery.example.org
 
+## Gateway API exposure for the OIDC discovery provider. Independent of `ingress`.
+## Route kind follows the provider's TLS setting: TLS disabled => HTTPRoute (edge,
+## plaintext backend); TLS enabled + tlsSecret => HTTPRoute + BackendTLSPolicy
+## (reencrypt to the HTTPS backend); TLS enabled + no tlsSecret => TLSRoute
+## (SNI passthrough).
+gatewayAPI:
+  ## @param gatewayAPI.enabled Flag to expose the OIDC discovery provider via Gateway API
+  enabled: false
+  ## @param gatewayAPI.host Host name for the route. If no '.' in host, trustDomain is automatically appended.
+  host: "oidc-discovery"
+  ## @param gatewayAPI.tlsSecret Secret with the TLS cert for edge termination. Blank keeps passthrough when TLS is enabled.
+  tlsSecret: ""
+  ## @param gatewayAPI.annotations [object] Annotations for the route (and its ListenerSet)
+  annotations: {}
+  listenerSet:
+    ## @param gatewayAPI.listenerSet.enabled Manage a ListenerSet for this service's SNI listener. Null inherits global.spire.gatewayAPI.manageListenerSets.
+    enabled: null
+  ## @param gatewayAPI.parentRefs [array] parentRefs used when ListenerSet management is disabled (direct attach)
+  parentRefs: []
+  ## @param gatewayAPI.sectionName Listener sectionName override when attaching directly to a Gateway
+  sectionName: ""
+  # BackendTLSPolicy (reencrypt) is emitted automatically when this service
+  # terminates TLS at the gateway while the backend serves HTTPS.
+  backendTLS:
+    ## @param gatewayAPI.backendTLS.caCertificateRefs [array] ConfigMap refs holding the backend CA used to validate the re-encrypted connection. Defaults to the SPIRE bundle configmap.
+    caCertificateRefs: []
+
 tests:
   ## @param tests.hostAliases [array] List of host aliases for testing
   hostAliases: []
@@ -363,7 +393,7 @@ tests:
       registry: cgr.dev
       repository: chainguard/bash
       pullPolicy: IfNotPresent
-      tag: latest@sha256:8d9119f064c7ab9b39845f4943bb52c103a8e21777ea9251e7bf4a31e4413169
+      tag: latest@sha256:2d2c16c60135177c694a1a013f403fba5c92252a7d0b7a02c5a875d2a69f45ec
 
   toolkit:
     ## @param tests.toolkit.image.registry The OCI registry to pull the image from
@@ -375,7 +405,7 @@ tests:
       registry: cgr.dev
       repository: chainguard/min-toolkit-debug
       pullPolicy: IfNotPresent
-      tag: latest@sha256:99bc1eb180fe035c21e5ec64dada4864f4cec8a58b71dc205b849f428c88e018
+      tag: latest@sha256:2daf39a4c807b47091134e7eebfad05ff17e43afd591e80a5f8faa20efc55531
 
   step:
     ## @param tests.step.image.registry The OCI registry to pull the image from
@@ -387,7 +417,7 @@ tests:
       registry: "docker.io"
       repository: smallstep/step-cli
       pullPolicy: IfNotPresent
-      tag: 0.30.2
+      tag: 0.31.0
 
   busybox:
     ## @param tests.busybox.image.registry The OCI registry to pull the image from
@@ -396,10 +426,10 @@ tests:
     ## @param tests.busybox.image.tag Overrides the image tag whose default is the chart appVersion
     ##
     image:
-      registry: ""
-      repository: busybox
+      registry: docker.io
+      repository: library/busybox
       pullPolicy: IfNotPresent
-      tag: 1.37.0-uclibc
+      tag: 1.38.0-uclibc
 
   agent:
     ## @param tests.agent.image.registry The OCI registry to pull the image from

@@ -1,7 +1,7 @@
 dependencies:
 - name: spire-lib
   repository: file://../spire-lib
-  version: 0.2.0
+  version: 0.4.0
 - name: spire-server
   repository: file://../spire/charts/spire-server
   version: 0.1.0
@@ -43,16 +43,10 @@ dependencies:
   version: 0.1.0
 - name: spire-ha-agent
   repository: file://../spire-ha-agent
-  version: 0.2.1-cofide.1
-- name: spire-server
-  repository: file://../spire/charts/spire-server
-  version: 0.1.0
-- name: spire-agent
-  repository: file://../spire/charts/spire-agent
-  version: 0.1.0
-- name: spiffe-csi-driver
-  repository: file://../spire/charts/spiffe-csi-driver
-  version: 0.1.0
+  version: 0.5.0-cofide.0
+- name: spiffefs
+  repository: file://../spiffefs
+  version: 0.1.1
 - name: spiffe-csi-driver
   repository: file://../spire/charts/spiffe-csi-driver
   version: 0.1.0
@@ -68,5 +62,23 @@ dependencies:
 - name: spiffe-csi-driver
   repository: file://../spire/charts/spiffe-csi-driver
   version: 0.1.0
-digest: sha256:327ea7017fe148cb92285eef3b1a2ffc861f412669b5aa44e12a244c017408f6
-generated: "2026-11-10T10:32:15.17161808Z"
+- name: spire-identity-exchange
+  repository: file://../spire-identity-exchange
+  version: 0.3.0
+- name: spire-server
+  repository: file://../spire/charts/spire-server
+  version: 0.1.0
+- name: spire-agent
+  repository: file://../spire/charts/spire-agent
+  version: 0.1.0
+- name: spiffe-csi-driver
+  repository: file://../spire/charts/spiffe-csi-driver
+  version: 0.1.0
+- name: spiffe-csi-driver
+  repository: file://../spire/charts/spiffe-csi-driver
+  version: 0.1.0
+- name: spire-identity-exchange
+  repository: file://../spire-identity-exchange
+  version: 0.3.0
+digest: sha256:91f05f556477e83f540b95f76c697a3f03b2cf350c58a50521d88bbd99a246f5
+generated: "2026-12-11T17:09:25.824038Z"

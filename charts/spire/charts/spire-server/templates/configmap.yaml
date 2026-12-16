@@ -18,7 +18,7 @@
 {{-       fail (printf "plugin_checksum is a required field.") }}
 {{-     end }}
 {{-     range $sname, $svals := $nval }}
-{{-       if not (has $sname (list "plugin_cmd" "plugin_checksum" "plugin_data")) }}
+{{-       if not (has $sname (list "plugin_cmd" "plugin_checksum" "plugin_data" "image")) }}
 {{-         fail (printf "Unknown plugin setting specified: %s" $sname) }}
 {{-       end }}
 {{-     end }}
@@ -40,6 +40,12 @@
 {{- if and (eq (.Values.keyManager.awsKMS.keyIdentifierFile.enabled | toString) "true") (eq (.Values.keyManager.awsKMS.keyIdentifierValue.enabled | toString ) "true") }}
 {{-   fail "You can only enable one of keyIdentifierFile or keyIdentifierValue at a time" }}
 {{- end }}
+{{- if and .Values.keyManager.gcpKMS.keyIdentifierFile.enabled .Values.keyManager.gcpKMS.keyIdentifierValue.enabled }}
+{{-   fail "You can only enable one of keyManager.gcpKMS keyIdentifierFile or keyIdentifierValue at a time" }}
+{{- end }}
+{{- if and .Values.keyManager.azureKeyVault.keyIdentifierFile.enabled .Values.keyManager.azureKeyVault.keyIdentifierValue.enabled }}
+{{-   fail "You can only enable one of keyManager.azureKeyVault keyIdentifierFile or keyIdentifierValue at a time" }}
+{{- end }}
 {{- define "spire-server.yaml-config" -}}
 {{- $upstreamAuthorityUsed := 0 }}
 {{- $keyManagerUsed := 0 }}
@@ -59,8 +65,11 @@ server:
   {{- end }}
   jwt_issuer: {{ include "spire-lib.jwt-issuer" . | quote }}
   audit_log_enabled: {{ .Values.auditLogEnabled }}
-
+  disable_jwt_svids: {{ not .Values.jwtSVIDSupport }}
   ca_key_type: {{ .Values.caKeyType | quote }}
+  {{- with .Values.jwtKeyType }}
+  jwt_key_type: {{ . | quote }}
+  {{- end }}
   ca_ttl: {{ .Values.caTTL | quote }}
 
   {{- if .Values.agentTTL }}
@@ -146,7 +155,7 @@ plugins:
     {{- with .Values.credentialComposer.cel }}
     {{- if .enabled }}
     cel:
-      plugin_cmd: "/cel/credentialcomposer-cel"
+      plugin_cmd: "/plugins/credentialcomposer-cel"
       plugin_checksum: {{ .checksum }}
       plugin_data:
         jwt:
@@ -159,6 +168,7 @@ plugins:
     sql:
       plugin_data:
         {{ include "spire-server.datastore-config" . | nindent 8 }}
+        {{- if or (eq .Values.dataStore.sql.databaseType "mysql") (eq .Values.dataStore.sql.databaseType "aws_mysql") }}
         {{- if ne .Values.dataStore.sql.rootCAPath "" }}
         root_ca_path: {{ .Values.dataStore.sql.rootCAPath }}
         {{- end }}
@@ -166,7 +176,8 @@ plugins:
         client_cert_path: {{ .Values.dataStore.sql.clientCertPath }}
         {{- end }}
         {{- if ne .Values.dataStore.sql.clientKeyPath "" }}
-        client_key_path	: {{ .Values.dataStore.sql.clientKeyPath }}
+        client_key_path: {{ .Values.dataStore.sql.clientKeyPath }}
+        {{- end }}
         {{- end }}
         max_open_conns: {{ .Values.dataStore.sql.maxOpenConns }}
         max_idle_conns: {{ .Values.dataStore.sql.maxIdleConns }}
@@ -183,7 +194,7 @@ plugins:
 {{- end }}
 {{- end }}
 
-  {{- if or .Values.nodeAttestor.k8sPSAT.enabled .Values.nodeAttestor.externalK8sPSAT.enabled .Values.nodeAttestor.connectK8sPSAT.enabled .Values.nodeAttestor.joinToken.enabled .Values.nodeAttestor.httpChallenge.enabled .Values.nodeAttestor.tpmDirect.enabled .Values.nodeAttestor.awsIID.enabled .Values.nodeAttestor.gcpIIT.enabled .Values.nodeAttestor.x509POP.enabled }}
+  {{- if or .Values.nodeAttestor.k8sPSAT.enabled .Values.nodeAttestor.externalK8sPSAT.enabled .Values.nodeAttestor.connectK8sPSAT.enabled .Values.nodeAttestor.joinToken.enabled .Values.nodeAttestor.httpChallenge.enabled .Values.nodeAttestor.tpmDirect.enabled .Values.nodeAttestor.awsIID.enabled .Values.nodeAttestor.gcpIIT.enabled .Values.nodeAttestor.x509POP.enabled .Values.spireIdentityExchange.enabled }}
   NodeAttestor:
   {{- $clusters := default .Values.kubeConfigs .Values.nodeAttestor.externalK8sPSAT.clusters }}
   {{- $k8sPSATEnabled := .Values.nodeAttestor.k8sPSAT.enabled -}}
@@ -209,6 +220,7 @@ plugins:
               {{ toYaml .allowedNodeLabelKeys | nindent 14 }}
             allowed_pod_label_keys:
               {{ toYaml .allowedPodLabelKeys | nindent 14 }}
+          {{- include "spire-server.podAgentsClusters" (dict "namespace" (include "spire-server.namespace" $root) "cluster" (include "spire-lib.cluster-name" $root) "podAgents" .podAgents "kubeConfigFile" "" "audience" .audience "allowedNodeLabelKeys" .allowedNodeLabelKeys "allowedPodLabelKeys" .allowedPodLabelKeys) }}
           {{- end }}
           {{- end }}
           {{- if eq (.Values.nodeAttestor.externalK8sPSAT.enabled | toString) "true" }}
@@ -218,19 +230,20 @@ plugins:
           {{- if hasKey $root.Values.nodeAttestor.externalK8sPSAT.clusters $name }}
           {{- $clusterSettings = index $root.Values.nodeAttestor.externalK8sPSAT.clusters $name }}
           {{- end }}
+          {{- $kubeConfigFile := printf "/kubeconfigs/%s" (default $name $clusterSettings.kubeConfigName) }}
+          {{- $audience := ternary $clusterSettings.audience $clusterDefaults.audience (hasKey $clusterSettings "audience") }}
+          {{- $nodeLabelKeys := ternary $clusterSettings.allowedNodeLabelKeys $clusterDefaults.allowedNodeLabelKeys (hasKey $clusterSettings "allowedNodeLabelKeys") }}
+          {{- $podLabelKeys := ternary $clusterSettings.allowedPodLabelKeys $clusterDefaults.allowedPodLabelKeys (hasKey $clusterSettings "allowedPodLabelKeys") }}
         - {{ $name }}:
-            {{- if hasKey $clusterSettings "kubeConfigName" }}
-            kube_config_file: /kubeconfigs/{{ $clusterSettings.kubeConfigName }}
-            {{- else }}
-            kube_config_file: /kubeconfigs/{{ $name }}
-            {{- end }}
+            kube_config_file: {{ $kubeConfigFile }}
             service_account_allow_list:
               {{ if hasKey $clusterSettings "serviceAccountAllowList" }}{{ toYaml $clusterSettings.serviceAccountAllowList | nindent 14 }}{{ else }}{{ toYaml $clusterDefaults.serviceAccountAllowList | nindent 14 }}{{ end }}
-            audience: {{ if hasKey $clusterSettings "audience" }}{{ $clusterSettings.audience }}{{ else }}{{ $clusterDefaults.audience }}{{ end }}
+            audience: {{ $audience }}
             allowed_node_label_keys:
-              {{ if hasKey $clusterSettings "allowedNodeLabelKeys" }}{{ toYaml $clusterSettings.allowedNodeLabelKeys | nindent 14 }}{{ else }}{{ toYaml $clusterDefaults.allowedNodeLabelKeys | nindent 14 }}{{ end }}
+              {{ toYaml $nodeLabelKeys | nindent 14 }}
             allowed_pod_label_keys:
-              {{ if hasKey $clusterSettings "allowedPodLabelKeys" }}{{ toYaml $clusterSettings.allowedPodLabelKeys | nindent 14 }}{{ else }}{{ toYaml $clusterDefaults.allowedPodLabelKeys | nindent 14 }}{{ end }}
+              {{ toYaml $podLabelKeys | nindent 14 }}
+          {{- include "spire-server.podAgentsClusters" (dict "namespace" (include "spire-server.namespace" $root) "cluster" $name "podAgents" $clusterSettings.podAgents "kubeConfigFile" $kubeConfigFile "audience" $audience "allowedNodeLabelKeys" $nodeLabelKeys "allowedPodLabelKeys" $podLabelKeys) }}
           {{- end }}
           {{- end }}
       {{- end }}
@@ -273,23 +286,58 @@ plugins:
   {{- end }}
   {{- end }}
   {{- with .Values.nodeAttestor.x509POP }}
-  {{- if eq (.enabled | toString) "true" }}
+  {{- if or (eq (.enabled | toString) "true") $root.Values.spireIdentityExchange.enabled }}
     x509pop:
       plugin_data:
-        mode: {{ .mode }}
-        {{- if .addClusterName.svidPrefix }}
-        svid_prefix: {{ printf "%s/%s" .svidPrefix (include "spire-lib.cluster-name" $root) | quote }}
-        {{- else }}
-        svid_prefix: {{ .svidPrefix | quote }}
-        {{- end }}
+        {{- if eq .mode "externalPKI" }}
+        mode: external_pki
+        ca_bundle_path: "/run/spire/x509pop/ca-bundle.pem"
         max_intermediates: {{ .maxIntermediates }}
         max_rsa_key_size: {{ .maxRSAKeySize }}
         {{- if ne .agentPathTemplate "" }}
-        {{-   if .addClusterName.agentPathTemplate }}
-        agent_path_template: {{ printf "%s/%s" .agentPathTemplate (include "spire-lib.cluster-name" $root) | quote }}
+        {{- $cn := "" }}
+        {{- if .addClusterName.agentPathTemplate }}
+        {{-   $cn = printf "/%s" (include "spire-lib.cluster-name" $root) }}
+        {{- end }}
+        agent_path_template: {{ replace "${HELM_ADD_CLUSTER_NAME}" $cn .agentPathTemplate | quote }}
+        {{- end }}
+        {{- else }}
+        mode: {{ .mode }}
+        spiffe_prefix: {{ include "spire-server.identity-exchange-spiffe-prefix" $root | quote }}
+        max_intermediates: {{ .maxIntermediates }}
+        max_rsa_key_size: {{ .maxRSAKeySize }}
+        {{- $cn := "" }}
+        {{- $agentPathTemplate := .agentPathTemplate }}
+        {{- if (eq $agentPathTemplate "") }}
+        {{-   if eq .mode "spiffe" }}
+        {{-     $agentPathTemplate = "/{{ .PluginName }}/k8s${HELM_ADD_CLUSTER_NAME}/{{ .SVIDPathTrimmed }}" }}
         {{-   else }}
-        agent_path_template: {{ .agentPathTemplate | quote }}
+        {{-     $agentPathTemplate = "/{{ .PluginName }}/{{ .Fingerprint }}" }}
         {{-   end }}
+        {{- end }}
+        {{- if .addClusterName.agentPathTemplate }}
+        {{-   $cn = printf "/%s" (include "spire-lib.cluster-name" $root) }}
+        {{- end }}
+        agent_path_template: {{ replace "${HELM_ADD_CLUSTER_NAME}" $cn $agentPathTemplate | quote }}
+        {{- end }}
+        {{- $groupTemplate := .groupTemplate }}
+        {{- $allowedGroups := .allowedGroups | default list }}
+        {{- if $root.Values.spireIdentityExchange.enabled }}
+        {{-   if eq $groupTemplate "" }}
+        {{-     $groupTemplate = printf "%s{{ dir .SVIDPathTrimmed }}" (include "spire-server.identity-exchange-group-prefix" $root) }}
+        {{-   end }}
+        {{-   $allowedGroups = concat $allowedGroups (list (include "spire-server.identity-exchange-group" $root)) | uniq }}
+        {{- end }}
+        {{- if and (eq $groupTemplate "") (gt (len $allowedGroups) 0) }}
+        {{-   fail "nodeAttestor.x509POP.groupTemplate must be set when nodeAttestor.x509POP.allowedGroups is configured" }}
+        {{- end }}
+        {{- if ne $groupTemplate "" }}
+        {{-   if eq (len $allowedGroups) 0 }}
+        {{-     fail "nodeAttestor.x509POP.allowedGroups must be set when nodeAttestor.x509POP.groupTemplate is configured" }}
+        {{-   end }}
+        group_template: {{ $groupTemplate | quote }}
+        allowed_groups:
+          {{- toYaml $allowedGroups | nindent 10 }}
         {{- end }}
   {{- end }}
   {{- end }}
@@ -370,6 +418,8 @@ plugins:
         key_identifier_file: "/run/spire/data/aws-kms-key-identifier"
         {{- else if eq (.keyIdentifierValue.enabled | toString) "true" }}
         key_identifier_value: {{ .keyIdentifierValue.identifier | quote }}
+        {{- else }}
+        {{- fail "Enable one of keyManager.awsKMS keyIdentifierFile or keyIdentifierValue" }}
         {{- end }}
         {{- if ne .accessKeyID "" }}
         access_key_id: "${AWS_KMS_ACCESS_KEY_ID}"
@@ -377,7 +427,7 @@ plugins:
         {{- if ne .secretAccessKey "" }}
         secret_access_key: "${AWS_KMS_SECRET_ACCESS_KEY}"
         {{- end }}
-        {{- if or (ne .keyPolicy.policy "") (ne .keyPolicy.existingConfigMap "") }}
+        {{- if or .keyPolicy.policy (ne .keyPolicy.existingConfigMap "") }}
         key_policy_file: "/run/spire/data/aws-kms-key-policy.json"
         {{- end }}
         {{- with .keyTags }}
@@ -385,6 +435,66 @@ plugins:
           {{- range $key, $value := . }}
           {{ $key }}: {{ $value | quote }}
           {{- end }}
+        {{- end }}
+        {{- if eq (.enableTagBasedKeyDiscovery | toString) "true" }}
+        enable_tag_based_key_discovery: true
+        {{- end }}
+  {{- end }}
+  {{- end }}
+
+  {{- with .Values.keyManager.gcpKMS }}
+  {{- if .enabled }}
+  {{- $keyManagerUsed = add1 $keyManagerUsed }}
+  KeyManager:
+    gcp_kms:
+      plugin_data:
+        key_ring: {{ required "keyManager.gcpKMS.keyRing is required" .keyRing | quote }}
+        {{- if .keyIdentifierFile.enabled }}
+        key_identifier_file: "/run/spire/data/gcp-kms-key-identifier"
+        {{- else if .keyIdentifierValue.enabled }}
+        key_identifier_value: {{ .keyIdentifierValue.identifier | quote }}
+        {{- else }}
+        {{- fail "Enable one of keyManager.gcpKMS keyIdentifierFile or keyIdentifierValue" }}
+        {{- end }}
+        {{- if or .keyPolicy.policy (ne .keyPolicy.existingConfigMap "") }}
+        key_policy_file: "/run/spire/gcp-kms/policy/policy.json"
+        {{- end }}
+        {{- if or .serviceAccountKey.json (ne .serviceAccountKey.existingSecret "") }}
+        service_account_file: "/run/spire/gcp-kms/credentials/service-account.json"
+        {{- end }}
+  {{- end }}
+  {{- end }}
+  {{- with .Values.keyManager.azureKeyVault }}
+  {{- if .enabled }}
+  {{- $keyManagerUsed = add1 $keyManagerUsed }}
+  KeyManager:
+    azure_key_vault:
+      plugin_data:
+        key_vault_uri: {{ required "keyManager.azureKeyVault.keyVaultURI is required" .keyVaultURI | quote }}
+        {{- if .keyIdentifierFile.enabled }}
+        key_identifier_file: "/run/spire/data/azure-key-vault-key-identifier"
+        {{- else if .keyIdentifierValue.enabled }}
+        key_identifier_value: {{ .keyIdentifierValue.identifier | quote }}
+        {{- else }}
+        {{- fail "Enable one of keyManager.azureKeyVault keyIdentifierFile or keyIdentifierValue" }}
+        {{- end }}
+        {{- if and .appSecret .existingSecret }}
+        {{- fail "Set only one of keyManager.azureKeyVault appSecret or existingSecret" }}
+        {{- end }}
+        {{- if and (or .tenantID .subscriptionID .appID .appSecret .existingSecret) (not (and .tenantID .subscriptionID .appID (or .appSecret .existingSecret))) }}
+        {{- fail "keyManager.azureKeyVault app credentials need tenantID, subscriptionID, appID and appSecret or existingSecret" }}
+        {{- end }}
+        {{- with .tenantID }}
+        tenant_id: {{ . | quote }}
+        {{- end }}
+        {{- with .subscriptionID }}
+        subscription_id: {{ . | quote }}
+        {{- end }}
+        {{- with .appID }}
+        app_id: {{ . | quote }}
+        {{- end }}
+        {{- if or (ne .appSecret "") (ne .existingSecret "") }}
+        app_secret: "${AZURE_KEY_VAULT_APP_SECRET}"
         {{- end }}
   {{- end }}
   {{- end }}
@@ -518,6 +628,30 @@ plugins:
   {{- end }}
   {{- end }}
 
+  {{- with .Values.upstreamAuthority.ejbca }}
+  {{- if eq (.enabled | toString) "true" }}
+  {{- $upstreamAuthorityUsed = add1 $upstreamAuthorityUsed }}
+  UpstreamAuthority:
+    ejbca:
+      plugin_data:
+        hostname: {{ .hostname | quote }}
+        client_cert_path: "/run/spire/upstream_ejbca/client.crt"
+        client_cert_key_path: "/run/spire/upstream_ejbca/client.key"
+        ca_name: {{ .caName | quote }}
+        end_entity_profile_name: {{ .endEntityProfileName | quote }}
+        certificate_profile_name: {{ .certificateProfileName | quote }}
+        {{- if ne .secret.data.caCert "" }}
+        ca_cert_path: "/run/spire/upstream_ejbca/ca.crt"
+        {{- end }}
+        {{- if ne .endEntityName "" }}
+        end_entity_name: {{ .endEntityName | quote }}
+        {{- end }}
+        {{- if ne .accountBindingId "" }}
+        account_binding_id: {{ .accountBindingId | quote }}
+        {{- end }}
+  {{- end }}
+  {{- end }}
+
   {{- with .Values.upstreamAuthority.certManager }}
   {{- if eq (.enabled | toString) "true" }}
   {{- $upstreamAuthorityUsed = add1 $upstreamAuthorityUsed }}
@@ -618,6 +752,22 @@ plugins:
         {{- end }}
   {{- end }}
   {{- end }}
+
+  {{- with .Values.upstreamAuthority.gcpCAS }}
+  {{- if eq (.enabled | toString) "true" }}
+  {{- $upstreamAuthorityUsed = add1 $upstreamAuthorityUsed }}
+  UpstreamAuthority:
+    gcp_cas:
+      plugin_data:
+        root_cert_spec:
+          project_name: {{ .projectName | quote }}
+          region_name: {{ .regionName | quote }}
+          ca_pool: {{ .caPool | quote }}
+          label_key: {{ .labelKey | quote }}
+          label_value: {{ .labelValue | quote }}
+  {{- end }}
+  {{- end }}
+
 {{- if gt $upstreamAuthorityUsed 1 }}
 {{- fail "You can only enable a single Upstream Authority." }}
 {{- end }}
@@ -634,6 +784,16 @@ telemetry:
   - Prometheus:
       - host: "0.0.0.0"
         port: 9988
+{{- with .Values.telemetry.prometheus.tls }}
+{{- if eq .mode "spireSVID" }}
+        tls:
+          - use_spire_svid: true
+            {{- with .authorizedSPIFFEIDs }}
+            authorized_spiffe_ids:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
+{{- end }}
+{{- end }}
 {{- end }}
 
 {{- if .Values.telemetry.datadog.enabled }}

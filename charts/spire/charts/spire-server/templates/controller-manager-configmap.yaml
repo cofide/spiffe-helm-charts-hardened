@@ -44,7 +44,11 @@ metadata:
   labels:
     {{- include "spire-server.labels" . | nindent 4 }}
 metrics:
+{{- if or (dig "telemetry" "prometheus" "enabled" .Values.telemetry.prometheus.enabled .Values.global) (and .Values.global.spire.recommendations.enabled .Values.global.spire.recommendations.prometheus) }}
   bindAddress: 0.0.0.0:{{ $promPort }}
+{{- else }}
+  bindAddress: "0"
+{{- end }}
 health:
   healthProbeBindAddress: 0.0.0.0:{{ $healthPort }}
 gcInterval: {{ .Values.controllerManager.gcInterval }}
@@ -61,12 +65,20 @@ leaderElection:
   renewDeadline: {{ .defaults.leaderElection.renewDeadline }}
   retryPeriod: {{ .defaults.leaderElection.retryPeriod }}
 {{- end }}
-{{- with .settings.cacheNamespaces }}
+{{- $cacheNamespaces := .defaults.cacheNamespaces }}
+{{- if hasKey .settings "cacheNamespaces" }}
+{{-   $cacheNamespaces = .settings.cacheNamespaces }}
+{{- end }}
+{{- with $cacheNamespaces }}
 cacheNamespaces:
   {{- toYaml . | nindent 2 }}
 {{- end }}
 {{- if .webhookEnabled }}
 validatingWebhookConfigurationName: {{ .Release.Namespace }}-{{ include "spire-controller-manager.fullname" . }}-webhook
+{{- with .Values.controllerManager.tlsConfig }}
+tlsConfig:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
 {{- end }}
 {{- $entryIDPrefixCleanup := .defaults.entryIDPrefixCleanup }}
 {{- if hasKey .settings "entryIDPrefixCleanup" }}
@@ -91,6 +103,7 @@ ignoreNamespaces:
 spireServerSocketPath: "/tmp/spire-server/private/api.sock"
 className: {{ include "spire-server.controller-manager-class-name" . | quote}}
 watchClassless: {{ if hasKey .settings "watchClassless" }}{{ .settings.watchClassless | toYaml }}{{ else }}{{ .defaults.watchClassless | toYaml }}{{ end }}
+filterByClassName: {{ if hasKey .settings "filterByClassName" }}{{ .settings.filterByClassName | toYaml }}{{ else }}{{ .defaults.filterByClassName | toYaml }}{{ end }}
 parentIDTemplate: {{ if hasKey .settings "parentIDTemplate" }}{{ .settings.parentIDTemplate | quote }}{{ else }}{{ .defaults.parentIDTemplate | quote }}{{ end }}
 {{- $reconcile := dict }}
 {{- if hasKey .settings "reconcile" }}

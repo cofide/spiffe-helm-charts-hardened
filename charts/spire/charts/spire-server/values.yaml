@@ -18,13 +18,24 @@ image:
   registry: 010438484483.dkr.ecr.eu-west-1.amazonaws.com
   repository: cofide/spire-server
   pullPolicy: IfNotPresent
-  tag: v1.15.1-cofide.3
+  tag: v1.16.0-cofide.0
 
 ## @param kind Define SPIRE server deployment type. Can be statefulset/deployment. Defaults to statefulset if not set. This feature is experimental.
 kind: statefulset
 
+## @param updateStrategy [object] Rollout strategy for the server, mapped to spec.updateStrategy when kind is "statefulset" and to spec.strategy when kind is "deployment". Left empty the Kubernetes default applies, which for a Deployment surges a second server before the old one goes away. Set `{type: Recreate}` to keep at most one server running, as a memory keyManager or an in-memory datastore requires.
+updateStrategy: {}
+
 ## @param externalServer Deploy only the bundle ConfigMap, RBAC rules, and identity documents but not the server. Use in a nested setup where the server is external.
 externalServer: false
+
+## @param externalServerSubject.kind RBAC subject kind the external (nested) server's downstream bindings are granted to. One of "User" (client-certificate identity, the historical default), "Group", or "ServiceAccount" (e.g. for a static-token kubeconfig). Only used when externalServer is true.
+## @param externalServerSubject.name Name of the subject. For kind "User" it must match the CN of the client certificate the external server presents; for kind "Group" it is the group name (e.g. a certificate O value); for kind "ServiceAccount" it is the name of the (operator-managed, out-of-band) ServiceAccount.
+## @param externalServerSubject.namespace Namespace of the ServiceAccount. Only used when kind is "ServiceAccount"; empty uses the server namespace.
+externalServerSubject:
+  kind: User
+  name: spire-root
+  namespace: ""
 
 ## @param imagePullSecrets [array] Pull secrets for images
 imagePullSecrets: []
@@ -82,6 +93,8 @@ service:
   annotations: {}
   ## @param service.loadBalancerIP IP address to assign to load balancer (if supported)
   loadBalancerIP: ""
+  ## @param service.externalTrafficPolicy Traffic policy applied when service.type is LoadBalancer (e.g. "Local" to preserve client source IP). Defaults to "Cluster" when left empty.
+  externalTrafficPolicy: ""
 
 configMap:
   ## @param configMap.annotations [object] Annotations to add to the SPIRE Server ConfigMap
@@ -114,6 +127,15 @@ autoscaling:
   targetCPUUtilizationPercentage: 80
   # targetMemoryUtilizationPercentage: 80
 
+## @param podDisruptionBudget.enabled Flag to enable a PodDisruptionBudget for the SPIRE server pods
+## @param podDisruptionBudget.minAvailable Minimum number/percentage of pods that must remain available (mutually exclusive with maxUnavailable)
+## @param podDisruptionBudget.maxUnavailable Maximum number/percentage of pods that can be unavailable (mutually exclusive with minAvailable)
+##
+podDisruptionBudget:
+  enabled: false
+  minAvailable: ""
+  maxUnavailable: ""
+
 ## @param nodeSelector [object] Select specific nodes to run on (currently only amd64 is supported by Tornjak)
 nodeSelector: {}
 
@@ -125,6 +147,9 @@ affinity: {}
 
 ## @param topologySpreadConstraints [array] Topology spread constraints for resilience
 topologySpreadConstraints: []
+
+## @param terminationGracePeriodSeconds [nullable] Override the termination grace period for the pod. Increase to allow time for load balancer target deregistration and in-flight gRPC drain before SIGKILL.
+terminationGracePeriodSeconds: null
 
 ## @param livenessProbe.failureThreshold Failure threshold count for livenessProbe
 ## @param livenessProbe.initialDelaySeconds Initial delay seconds for livenessProbe
@@ -171,18 +196,20 @@ dataStore:
     port: 0
     ## @param dataStore.sql.username Only used when type != "sqlite3"
     username: spire
-    ## @param dataStore.sql.password Only used when type != "sqlite3"
+    ## @param dataStore.sql.password Only used when type != "sqlite3". For postgres/aws_postgres, leave empty to omit the password from the connection string (e.g. TLS client-certificate or IAM authentication).
     password: ""
-    ## @param dataStore.sql.file Data source file. Only used when type == "sqlite3"
+    ## @param dataStore.sql.file Data source file. Only used when type == "sqlite3" and inMemory is false
     file: "/run/spire/data/datastore.sqlite3"
+    ## @param dataStore.sql.inMemory Hold the sqlite3 datastore in memory instead of in a file, in which case `file` is unused. The datastore starts empty on every restart, so this only suits a single replica whose registration entries are recreated at startup, for example by the controller manager writing static entries. Required to run as a deployment on sqlite3, since a deployment has no durable per-pod storage.
+    inMemory: false
     ## @param dataStore.sql.options [array] takes an array of objects of form {<key>: <value>} to use when building the database connection string
     options: []
 
-    ## @param dataStore.sql.rootCAPath Path to Root CA bundle (MySQL only)
+    ## @param dataStore.sql.rootCAPath Path to Root CA bundle. Supports MySQL and postgres.
     rootCAPath: ""
-    ## @param dataStore.sql.clientCertPath Path to client certificate (MySQL only)
+    ## @param dataStore.sql.clientCertPath Path to client certificate. Supports MySQL and postgres.
     clientCertPath: ""
-    ## @param dataStore.sql.clientKeyPath Path to private key for client certificate (MySQL only)
+    ## @param dataStore.sql.clientKeyPath Path to private key for client certificate. Supports MySQL and postgres.
     clientKeyPath: ""
 
     ## When an external source creates the secret. The secret should reside in the same namespace as the spire server
@@ -282,6 +309,9 @@ bundleConfigMap: spire-bundle
 ## @param clusterDomain This is the value of your clusters `kubeadm init --service-dns-domain` flag
 clusterDomain: cluster.local
 
+## @param jwtSVIDSupport If false, completely disables JWT-SVID functionality. The server will not generate JWT keys, sign JWT-SVIDs, or implement JWT-related API calls. This is useful for deployments that don’t need JWT-SVIDs support.
+jwtSVIDSupport: true
+
 federation:
   ## @param federation.enabled Flag to enable federation
   enabled: false
@@ -371,6 +401,21 @@ federation:
     #    If Profile Type == https_web:
     #    secretName: spire-server-federation-tls
 
+  gatewayAPI:
+    ## @param federation.gatewayAPI.enabled Flag to expose the federation endpoint via Gateway API (TLS passthrough)
+    enabled: false
+    ## @param federation.gatewayAPI.host Host name for the route. If no '.' in host, trustDomain is automatically appended.
+    host: "spire-server-federation"
+    ## @param federation.gatewayAPI.annotations [object] Annotations for the route (and its ListenerSet)
+    annotations: {}
+    listenerSet:
+      ## @param federation.gatewayAPI.listenerSet.enabled Manage a ListenerSet for this service's SNI listener. Null inherits global.spire.gatewayAPI.manageListenerSets.
+      enabled: null
+    ## @param federation.gatewayAPI.parentRefs [array] parentRefs used when ListenerSet management is disabled (direct attach)
+    parentRefs: []
+    ## @param federation.gatewayAPI.sectionName Listener sectionName override when attaching directly to a Gateway
+    sectionName: ""
+
 caSubject:
   ## @param caSubject.country Country for Spire server CA
   country: ARPA
@@ -425,7 +470,7 @@ keyManager:
     ## @param keyManager.awsKMS.region Specify the region for AWS KMS
     region: ""
     keyIdentifierFile:
-      ## @param keyManager.awsKMS.keyIdentifierFile.enabled Enable key identifier data to be stored in a file in persistent storage.
+      ## @param keyManager.awsKMS.keyIdentifierFile.enabled Store the key identifier in the server data directory. Needs persistence, or each restart creates new keys.
       enabled: false
     keyIdentifierValue:
       ## @param keyManager.awsKMS.keyIdentifierValue.enabled Enable specifying a key identifier value for AWS KMS
@@ -434,8 +479,8 @@ keyManager:
       identifier: ""
     ## @extra keyManager.awsKMS.keyPolicy Policy to use when creating keys. If no policy is specified, a default policy will be used.
     keyPolicy:
-      ## @param keyManager.awsKMS.keyPolicy.policy [nullable] Key policy in JSON format.
-      policy: ""
+      ## @param keyManager.awsKMS.keyPolicy.policy [object] Key policy as YAML or a JSON string, written to the plugin as JSON
+      policy: {}
       ## @param keyManager.awsKMS.keyPolicy.existingConfigMap [nullable] Name of a ConfigMap that has a `policy.json` file with the key policy in JSON format.
       existingConfigMap: ""
     ## @param keyManager.awsKMS.keyTags [object] Custom tags to apply to KMS keys created by the plugin. Tags are key-value pairs used for resource management and cost allocation. When using key tagging, you must add the `kms:TagResource` permission to your IAM policy. Constraints: keys (1-128 chars), values (0-256 chars), max 50 tags, valid chars (letters, numbers, spaces, + - = . _ : / @), keys cannot start with 'aws:' or 'spire-'.
@@ -443,10 +488,60 @@ keyManager:
       # Environment: "production"
       # Team: "security"
       # Component: "spire"
+    ## @param keyManager.awsKMS.enableTagBasedKeyDiscovery Discover keys via the AWS Resource Groups Tagging API using the tags SPIRE applies to them, instead of listing every key and alias in the account (SPIRE 1.15.2+). Existing alias-managed keys are tagged automatically on first start. Requires `kms:TagResource` and `tag:GetResources` (identity policy only). Alias-based discovery is deprecated upstream.
+    enableTagBasedKeyDiscovery: false
     ## @param keyManager.awsKMS.accessKeyID [nullable] Access key ID for the AWS account. It's recommended to use an IAM role instead. See [here](https://docs.aws.amazon.com/eks/latest/userguide/associate-service-account-role.html) to learn how to annotate your SPIRE Server Service Account to assume an IAM role.
     accessKeyID: ""
     ## @param keyManager.awsKMS.secretAccessKey [nullable] Secret access key for the AWS account.
     secretAccessKey: ""
+  gcpKMS:
+    ## @param keyManager.gcpKMS.enabled Flag to enable the GCP KMS key manager
+    enabled: false
+    ## @param keyManager.gcpKMS.keyRing Key ring for the keys, in the form projects/<project>/locations/<location>/keyRings/<keyRing>
+    keyRing: ""
+    keyIdentifierFile:
+      ## @param keyManager.gcpKMS.keyIdentifierFile.enabled Store the key identifier in the server data directory. Needs persistence, or each restart creates new keys.
+      enabled: false
+    keyIdentifierValue:
+      ## @param keyManager.gcpKMS.keyIdentifierValue.enabled Use a static key identifier value
+      enabled: false
+      ## @param keyManager.gcpKMS.keyIdentifierValue.identifier Static identifier for the SPIRE server instance
+      identifier: ""
+    ## @extra keyManager.gcpKMS.keyPolicy IAM policy to set on created keys. Without one, the plugin applies its default policy.
+    keyPolicy:
+      ## @param keyManager.gcpKMS.keyPolicy.policy [object] IAM policy as YAML or a JSON string, written to the plugin as JSON
+      policy: {}
+      ## @param keyManager.gcpKMS.keyPolicy.existingConfigMap [nullable] Name of a ConfigMap with a `policy.json` key
+      existingConfigMap: ""
+    ## @extra keyManager.gcpKMS.serviceAccountKey Service account key. Without one, the plugin uses Application Default Credentials.
+    serviceAccountKey:
+      ## @param keyManager.gcpKMS.serviceAccountKey.json [object] Service account key as YAML or a JSON string, stored in a Secret as JSON
+      json: {}
+      ## @param keyManager.gcpKMS.serviceAccountKey.existingSecret [nullable] Name of a Secret with a `service-account.json` key
+      existingSecret: ""
+  azureKeyVault:
+    ## @param keyManager.azureKeyVault.enabled Flag to enable the Azure Key Vault key manager
+    enabled: false
+    ## @param keyManager.azureKeyVault.keyVaultURI URI of the Key Vault that holds the keys
+    keyVaultURI: ""
+    keyIdentifierFile:
+      ## @param keyManager.azureKeyVault.keyIdentifierFile.enabled Store the key identifier in the server data directory. Needs persistence, or each restart creates new keys.
+      enabled: false
+    keyIdentifierValue:
+      ## @param keyManager.azureKeyVault.keyIdentifierValue.enabled Use a static key identifier value
+      enabled: false
+      ## @param keyManager.azureKeyVault.keyIdentifierValue.identifier Static identifier for the SPIRE server instance
+      identifier: ""
+    ## @param keyManager.azureKeyVault.tenantID Tenant ID for static app credentials. The plugin needs tenantID, subscriptionID, appID and an app secret together.
+    tenantID: ""
+    ## @param keyManager.azureKeyVault.subscriptionID Subscription ID for static app credentials
+    subscriptionID: ""
+    ## @param keyManager.azureKeyVault.appID Application ID for static app credentials. Without app credentials, the plugin uses DefaultAzureCredential, which covers AKS Workload Identity and node managed identity. For Workload Identity, set podLabels `azure.workload.identity/use: "true"` and the serviceAccount annotation `azure.workload.identity/client-id`.
+    appID: ""
+    ## @param keyManager.azureKeyVault.appSecret [nullable] Application secret, stored in a Secret
+    appSecret: ""
+    ## @param keyManager.azureKeyVault.existingSecret [nullable] Name of a Secret with an `AZURE_KEY_VAULT_APP_SECRET` key
+    existingSecret: ""
 
 upstreamAuthority:
   disk:
@@ -465,6 +560,34 @@ upstreamAuthority:
         key: ""
         ## @param upstreamAuthority.disk.secret.data.bundle Trust bundle for upstreamAuthority.
         bundle: ""
+  ejbca:
+    ## @param upstreamAuthority.ejbca.enabled Flag to enable upstream authority plugin with EJBCA
+    enabled: false
+    ## @param upstreamAuthority.ejbca.hostname Hostname of the connected EJBCA server (e.g. "ejbca.example.com:8443")
+    hostname: ""
+    ## @param upstreamAuthority.ejbca.caName Name of a CA in the connected EJBCA instance that will issue the intermediate signing certificates
+    caName: ""
+    ## @param upstreamAuthority.ejbca.endEntityProfileName Name of an end entity profile in the connected EJBCA instance that is configured to issue SPIFFE certificates
+    endEntityProfileName: ""
+    ## @param upstreamAuthority.ejbca.certificateProfileName Name of a certificate profile in the connected EJBCA instance that is configured to issue intermediate CA certificates
+    certificateProfileName: ""
+    ## @param upstreamAuthority.ejbca.endEntityName (Optional) Customizes how the End Entity Name is selected. One of "cn", "dns", "uri", "ip", or a custom value
+    endEntityName: ""
+    ## @param upstreamAuthority.ejbca.accountBindingId (Optional) An account binding ID in EJBCA to associate with issued certificates
+    accountBindingId: ""
+    secret:
+      ## @param upstreamAuthority.ejbca.secret.create If disabled requires you to create a secret with the given keys (clientCert, clientKey and optional caCert) yourself.
+      create: true
+      ## @param upstreamAuthority.ejbca.secret.name If secret creation is disabled, the secret with this name will be used.
+      name: "spiffe-ejbca-client"
+      ## @extra upstreamAuthority.ejbca.secret.data If secret creation is enabled, will create a secret with the following mTLS credentials
+      data:
+        ## @param upstreamAuthority.ejbca.secret.data.clientCert Client certificate (public key) used to authenticate to EJBCA via mTLS.
+        clientCert: ""
+        ## @param upstreamAuthority.ejbca.secret.data.clientKey Client key matching the client certificate used to authenticate to EJBCA.
+        clientKey: ""
+        ## @param upstreamAuthority.ejbca.secret.data.caCert CA certificate used to validate the EJBCA server's certificate. Leave empty when the EJBCA server uses a publicly trusted certificate. When secret.create is false, set this to any non-empty value to enable ca_cert_path against your externally provided secret (mirrors the disk plugin's bundle behavior).
+        caCert: ""
   awsPCA:
     ## @param upstreamAuthority.awsPCA.enabled Flag to enable upstream authority plugin with AWS PCA
     enabled: false
@@ -495,6 +618,19 @@ upstreamAuthority:
     bundleFileArn: ""
     ## @param upstreamAuthority.awsSecret.assumeRoleArn (Optional) ARN of an IAM role to assume
     assumeRoleArn: ""
+  gcpCAS:
+    ## @param upstreamAuthority.gcpCAS.enabled Flag to enable upstream authority plugin with GCP Certificate Authority Service
+    enabled: false
+    ## @param upstreamAuthority.gcpCAS.projectName GCP project containing the root CA certificate
+    projectName: ""
+    ## @param upstreamAuthority.gcpCAS.regionName GCP region name (e.g., us-central1)
+    regionName: ""
+    ## @param upstreamAuthority.gcpCAS.caPool Name of the CA Pool that has the root CA certificate
+    caPool: ""
+    ## @param upstreamAuthority.gcpCAS.labelKey Label key used to filter and select the relevant CA certificate
+    labelKey: ""
+    ## @param upstreamAuthority.gcpCAS.labelValue Label value used to filter and select the relevant CA certificate
+    labelValue: ""
   certManager:
     ## @param upstreamAuthority.certManager.enabled Flag to enable upstream authority plugin with cert manager
     enabled: false
@@ -606,6 +742,8 @@ controllerManager:
   className: ""
   ## @param controllerManager.watchClassless specify to process custom resources without class name specified. Useful to slowly migrate to class names from classless installs. Do not have two installs on the same k8s cluster both set to true.
   watchClassless: false
+  ## @param controllerManager.filterByClassName Restrict the ClusterSPIFFEID cache to this controller's className. Only enable after confirming target ClusterSPIFFEIDs already carry the className label, or existing registrations will be deleted.
+  filterByClassName: false
 
   ## @param controllerManager.entryIDPrefixCleanup Sets which entry prefixes to remove for migrations. Consult the spiffe.io docs about this option before changing. Its unlikely you will need to ever change it.
   entryIDPrefixCleanup: false
@@ -630,21 +768,25 @@ controllerManager:
     renewDeadline: "10s"
     retryPeriod: "2s"
 
+  ## @param controllerManager.livenessProbe.enabled Enable the livenessProbe on the controller manager
   ## @param controllerManager.livenessProbe.initialDelaySeconds Initial delay seconds for livenessProbe
   ## @param controllerManager.livenessProbe.periodSeconds Period seconds for livenessProbe
   ## @param controllerManager.livenessProbe.timeoutSeconds Timeout seconds for livenessProbe
   ## @param controllerManager.livenessProbe.failureThreshold Failure threshold for livenessProbe
   livenessProbe:
+    enabled: true
     initialDelaySeconds: 5
     periodSeconds: 10
     timeoutSeconds: 5
     failureThreshold: 3
 
+  ## @param controllerManager.readinessProbe.enabled Enable the readinessProbe on the controller manager
   ## @param controllerManager.readinessProbe.initialDelaySeconds Initial delay seconds for readinessProbe
   ## @param controllerManager.readinessProbe.periodSeconds Period seconds for readinessProbe
   ## @param controllerManager.readinessProbe.timeoutSeconds Timeout seconds for readinessProbe
   ## @param controllerManager.readinessProbe.failureThreshold Failure threshold for readinessProbe
   readinessProbe:
+    enabled: true
     initialDelaySeconds: 5
     periodSeconds: 10
     timeoutSeconds: 5
@@ -675,7 +817,7 @@ controllerManager:
     registry: ghcr.io
     repository: spiffe/spire-controller-manager
     pullPolicy: IfNotPresent
-    tag: "0.6.6"
+    tag: "0.8.1"
 
   ## @param controllerManager.resources [object] Resource requests and limits for controller manager
   resources: {}
@@ -794,33 +936,33 @@ controllerManager:
         type: test-keys
 
       spike-keeper:
-        ## @param controllerManager.identities.clusterSPIFFEIDs.spike-keeper.enabled Enable this identity for controller manager
-        enabled: true
         ## @param controllerManager.identities.clusterSPIFFEIDs.spike-keeper.type The type of rule this is.
         type: spike-keeper
         ## @param controllerManager.identities.clusterSPIFFEIDs.spike-keeper.spiffeIDTemplate The template to use for this rule.
         spiffeIDTemplate: spiffe://{{ .TrustDomain }}/spike/keeper/{{ .PodMeta.Name }}
       spike-nexus:
-        ## @param controllerManager.identities.clusterSPIFFEIDs.spike-nexus.enabled Enable this identity for controller manager
-        enabled: true
         ## @param controllerManager.identities.clusterSPIFFEIDs.spike-nexus.type The type of rule this is.
         type: spike-nexus
         ## @param controllerManager.identities.clusterSPIFFEIDs.spike-nexus.spiffeIDTemplate The template to use for this rule.
         spiffeIDTemplate: spiffe://{{ .TrustDomain }}/spike/nexus/{{ .PodMeta.Name }}
       spike-bootstrap:
-        ## @param controllerManager.identities.clusterSPIFFEIDs.spike-bootstrap.enabled Enable this identity for controller manager
-        enabled: true
         ## @param controllerManager.identities.clusterSPIFFEIDs.spike-bootstrap.type The type of rule this is.
         type: spike-bootstrap
         ## @param controllerManager.identities.clusterSPIFFEIDs.spike-bootstrap.spiffeIDTemplate The template to use for this rule.
         spiffeIDTemplate: spiffe://{{ .TrustDomain }}/spike/bootstrap/{{ .PodMeta.Name }}
       spike-pilot:
-        ## @param controllerManager.identities.clusterSPIFFEIDs.spike-pilot.enabled Enable this identity for controller manager
-        enabled: true
         ## @param controllerManager.identities.clusterSPIFFEIDs.spike-pilot.type The type of rule this is.
         type: spike-pilot
         ## @param controllerManager.identities.clusterSPIFFEIDs.spike-pilot.spiffeIDTemplate The template to use for this rule.
         spiffeIDTemplate: spiffe://{{ .TrustDomain }}/spike/pilot/role/superuser
+
+      spiffefs:
+        ## @param controllerManager.identities.clusterSPIFFEIDs.spiffefs.enabled Enable this identity for controller manager. This feature is experimental.
+        enabled: false
+        ## @param controllerManager.identities.clusterSPIFFEIDs.spiffefs.type The type of rule this is.
+        type: spiffefs
+        ## @param controllerManager.identities.clusterSPIFFEIDs.spiffefs.spiffeIDTemplate The template to use for this rule.
+        spiffeIDTemplate: spiffe://{{ .TrustDomain }}/spiffefs
 
       spire-ha-agent:
         ## @param controllerManager.identities.clusterSPIFFEIDs.spire-ha-agent.enabled Enable this identity for controller manager
@@ -831,7 +973,30 @@ controllerManager:
         spiffeIDTemplate: spiffe://{{ .TrustDomain }}/spire-ha-agent
         ## @param controllerManager.identities.clusterSPIFFEIDs.spire-ha-agent.federatesWith Federated trust domains to pass to the workload
         federatesWith:
-        - spire-ha
+          - spire-ha
+
+      spire-identity-exchange-trustbundle:
+        ## @param controllerManager.identities.clusterSPIFFEIDs.spire-identity-exchange-trustbundle.spiffeIDTemplate The template to use for this rule.
+        spiffeIDTemplate: spiffe://{{ .TrustDomain }}/service/trustbundle-spire-identity-exchange
+        ## @param controllerManager.identities.clusterSPIFFEIDs.spire-identity-exchange-trustbundle.type The type of rule this is.
+        type: spire-identity-exchange
+        ## @param controllerManager.identities.clusterSPIFFEIDs.spire-identity-exchange-trustbundle.workloadSelectorTemplates [array] Workload selectors.
+        workloadSelectorTemplates:
+          - "k8s:container-name:spire-server-attestor"
+      spire-identity-exchange-service:
+        ## @param controllerManager.identities.clusterSPIFFEIDs.spire-identity-exchange-service.spiffeIDTemplate The template to use for this rule.
+        spiffeIDTemplate: spiffe://{{ .TrustDomain }}/service/spire-identity-exchange
+        ## @param controllerManager.identities.clusterSPIFFEIDs.spire-identity-exchange-service.type The type of rule this is.
+        type: spire-identity-exchange
+        ## @param controllerManager.identities.clusterSPIFFEIDs.spire-identity-exchange-service.workloadSelectorTemplates [array] Workload selectors.
+        workloadSelectorTemplates:
+          - "k8s:container-name:spire-identity-exchange"
+      spire-identity-exchange-agent:
+        ## @param controllerManager.identities.clusterSPIFFEIDs.spire-identity-exchange-agent.type The type of rule this is.
+        type: spire-identity-exchange
+        ## @param controllerManager.identities.clusterSPIFFEIDs.spire-identity-exchange-agent.workloadSelectorTemplates [array] Workload selectors.
+        workloadSelectorTemplates:
+          - "k8s:container-name:spire-agent"
 
       # You can specify additional ClusterSPIFFEIDs following this example:
       # foo:
@@ -841,13 +1006,21 @@ controllerManager:
       #   namespaceSelector:
       #     matchLabels:
       #       foo: bar
-    ## @param controllerManager.identities.clusterStaticEntries Specify ClusterStaticEntry objects.
-    clusterStaticEntries: {}
+    clusterStaticEntries:
+      ## @param  controllerManager.identities.clusterStaticEntries.spire-identity-exchange [object] Settings for the spire-identity-exchnage
+      spire-identity-exchange: {}
+      #FIXME Only needed for delegated api. Can remove once spire-identity-exchange switched to the broker api.
+      spire-identity-exchange-agent:
+        ## @param controllerManager.identities.clusterStaticEntries.spire-identity-exchange-agent.selectors [array] selector
+        selectors:
+          - unix:path:/ko-app/spire-identity-exchange-server
     # foo:
     #   labels:
     #     foo: bar
+    #   # parentID and spiffeID may be full SPIFFE IDs or absolute paths (e.g. /foo),
+    #   # which are resolved against the configured trust domain.
     #   parentID: spiffe://example.com/bar
-    #   spiffeID: spiffe://example.com/foo
+    #   spiffeID: /foo
     #   selectors:
     #   - k8s:pod-label:app.kubernetes.io/name:server
     ## @param controllerManager.identities.clusterFederatedTrustDomains Specify ClusterFederatedTrustDomain objects.
@@ -860,6 +1033,17 @@ controllerManager:
     #     type: https_spiffe
     #   bundleEndpointURL: https://rootserver.example.com:1234
     #   trustDomain: example.com
+
+  ## @param controllerManager.tlsConfig [object] TLS settings for the controller manager webhook server. Supports minTLSVersion (e.g. VersionTLS12, VersionTLS13; values below TLS 1.2 fail startup), cipherSuites (IANA names, ignored for TLS 1.3) and curvePreferences (ordered curve names or IDs). Only rendered when validatingWebhookConfiguration is enabled.
+  tlsConfig: {}
+  #   minTLSVersion: VersionTLS13
+  #   cipherSuites:
+  #     - TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
+  #   curvePreferences:
+  #     - X25519MLKEM768
+  #     - X25519
+  #     - secp256r1
+  #     - secp384r1
 
   validatingWebhookConfiguration:
     ## @param controllerManager.validatingWebhookConfiguration.enabled Disable only when you have another chart instance on the k8s cluster with webhooks enabled.
@@ -897,6 +1081,8 @@ externalControllerManagers:
     className: ""
     ## @param externalControllerManagers.defaults.watchClassless specify to process custom resources without class name specified. Useful to slowly migrate to class names from classless installs. Do not have two installs on the same k8s cluster both set to true.
     watchClassless: false
+    ## @param externalControllerManagers.defaults.filterByClassName Restrict the ClusterSPIFFEID cache to this controller's className. Only enable after confirming target ClusterSPIFFEIDs already carry the className label, or existing registrations will be deleted.
+    filterByClassName: false
     ## @param externalControllerManagers.defaults.entryIDPrefixCleanup consult the spiffe.io docs about this option before changing. Its unlikely you will need to ever change it.
     entryIDPrefixCleanup: false
     ## @param externalControllerManagers.defaults.parentIDTemplate The template that is used to register workloads.
@@ -930,8 +1116,14 @@ externalControllerManagers:
       - ibm-.*
     ## @param externalControllerManagers.defaults.cacheNamespaces [object] If specified restricts the manager's cache to watch objects in the desired namespaces. Defaults to all namespaces.
     cacheNamespaces: {}
+    livenessProbe:
+      ## @param externalControllerManagers.defaults.livenessProbe.enabled Enable the livenessProbe on the external controller managers. Timings come from controllerManager.livenessProbe.
+      enabled: true
+    readinessProbe:
+      ## @param externalControllerManagers.defaults.readinessProbe.enabled Enable the readinessProbe on the external controller managers. Timings come from controllerManager.readinessProbe.
+      enabled: true
 
-  ## @param externalControllerManagers.clusters [object] A dictionary of clusters to add with optional overrides (kubeConfigName, reconcile, healthPortName, prometheusPortName). If empty, all clusters defined in kubeConfigs will be used.
+  ## @param externalControllerManagers.clusters [object] A dictionary of clusters to add with optional overrides (kubeConfigName, reconcile, resources, healthPortName, prometheusPortName, livenessProbe.enabled, readinessProbe.enabled). If empty, all clusters defined in kubeConfigs will be used.
   clusters: {}
   # clustera:
   # Should match the name of the config in the kubeConfigs section
@@ -940,6 +1132,17 @@ externalControllerManagers:
   #     clusterStaticEntries: true
   #   healthPortName: "hp-clustera-01"
   #   prometheusPortName: "pm-clustera-01"
+  #   livenessProbe:
+  #     enabled: false
+  #   readinessProbe:
+  #     enabled: false
+  #   resources:
+  #     requests:
+  #       cpu: 100m
+  #       memory: 128Mi
+  #     limits:
+  #       cpu: 500m
+  #       memory: 512Mi
   # other: {}
 
 tools:
@@ -961,15 +1164,20 @@ tools:
     ## @param tools.busybox.image.tag Overrides the image tag whose default is the chart appVersion
     ##
     image:
-      registry: ""
-      repository: busybox
+      registry: docker.io
+      repository: library/busybox
       pullPolicy: IfNotPresent
-      tag: 1.37.0-uclibc
+      tag: 1.38.0-uclibc
 
 telemetry:
   prometheus:
     ## @param telemetry.prometheus.enabled Flag to enable prometheus monitoring
     enabled: false
+    tls:
+      ## @param telemetry.prometheus.tls.mode Metrics endpoint TLS mode: `disabled`, or `spireSVID` to serve TLS with the SPIRE SVID
+      mode: disabled
+      ## @param telemetry.prometheus.tls.authorizedSPIFFEIDs [array] SPIFFE IDs allowed to scrape the metrics endpoint; empty allows any client
+      authorizedSPIFFEIDs: []
     podMonitor:
       ## @param telemetry.prometheus.podMonitor.enabled Enable podMonitor for prometheus
       enabled: false
@@ -1018,6 +1226,28 @@ ingress:
   #    hosts:
   #      - spire-server.example.org
 
+gatewayAPI:
+  ## @param gatewayAPI.enabled Flag to expose spire-server via Gateway API (TLS passthrough)
+  enabled: false
+  ## @param gatewayAPI.host Host name for the route. If no '.' in host, trustDomain is automatically appended.
+  host: "spire-server"
+  ## @param gatewayAPI.annotations [object] Annotations for the route (and its ListenerSet)
+  annotations: {}
+  listenerSet:
+    ## @param gatewayAPI.listenerSet.enabled Manage a ListenerSet for this service's SNI listener. Null inherits global.spire.gatewayAPI.manageListenerSets.
+    enabled: null
+  ## @param gatewayAPI.parentRefs [array] parentRefs used when ListenerSet management is disabled (direct attach)
+  parentRefs: []
+  ## @param gatewayAPI.sectionName Listener sectionName override when attaching directly to a Gateway
+  sectionName: ""
+
+## Workload Identity Federation for GCP APIs. Sets GOOGLE_APPLICATION_CREDENTIALS from a projected service account token.
+gcpWorkloadIdentity:
+  ## @param gcpWorkloadIdentity.enabled Authenticate to GCP with Workload Identity Federation
+  enabled: false
+  ## @param gcpWorkloadIdentity.providerResource Provider resource name: projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>
+  providerResource: ""
+
 ## @param extraEnv [array] Extra environment variables to add to the spire server
 extraEnv: []
 
@@ -1038,6 +1268,8 @@ initContainers: []
 
 ## @param caKeyType The CA key type to use, possible values are rsa-2048, rsa-4096, ec-p256, ec-p384 (AWS requires the use of RSA. EC cryptography is not supported)
 caKeyType: rsa-2048
+## @param jwtKeyType The JWT signing key type (rsa-2048, rsa-4096, ec-p256, ec-p384). If unset, SPIRE uses caKeyType.
+jwtKeyType: ""
 ## @param caTTL TTL for CA
 caTTL: 24h
 ## @param agentTTL The TTL to use for agent SVIDs. If unset, the defaultX509SvidTTL will be used.
@@ -1072,6 +1304,14 @@ nodeAttestor:
     allowedNodeLabelKeys: []
     ## @param nodeAttestor.k8sPSAT.allowedPodLabelKeys [array] Pod label keys considered for selectors
     allowedPodLabelKeys: []
+    ## Each key adds a k8s_psat cluster "<clusterName>/<key>" with use_pod_uid_for_agent_id forced on,
+    ## giving agent IDs spiffe://<trustDomain>/spire/agent/k8s_psat/<clusterName>/<key>/<podUID>.
+    ## Entry fields: serviceAccountAllowList (required; release namespace if none given); audience,
+    ## allowedNodeLabelKeys and allowedPodLabelKeys default to the parent cluster's values.
+    ## @param nodeAttestor.k8sPSAT.podAgents [object] Pod-based agents (e.g. brokers, CI runners) on this cluster
+    podAgents: {}
+    # ci:
+    #   serviceAccountAllowList: ["ci:runner"]
   externalK8sPSAT:
     ## @param nodeAttestor.externalK8sPSAT.enabled Enable PSAT k8s nodeattestor for external Kubernetes clusters
     enabled: true
@@ -1089,6 +1329,9 @@ nodeAttestor:
     # clustera:
     #   kubeConfigName: foo
     #   serviceAccountAllowList: ["other-ns:other-agent"]
+    #   podAgents:              # same as nodeAttestor.k8sPSAT.podAgents; adds cluster "clustera/ci"
+    #     ci:
+    #       serviceAccountAllowList: ["ci:runner"]
     # clusterb: {}
   connectK8sPSAT:
     ## @param nodeAttestor.connectK8sPSAT.enabled Enable PSAT k8s nodeattestor with Connect datasource. Cannot be enabled simultaneously with the k8sPSAT or externalK8sPSAT node attestors.
@@ -1167,21 +1410,31 @@ nodeAttestor:
   x509POP:
     ## @param nodeAttestor.x509POP.enabled Enable the x509_popg node attestor
     enabled: false
-    ## @param nodeAttestor.x509POP.mode What mode to set the plugin to. Currently only spiffe mode is supported
+    ## @param nodeAttestor.x509POP.mode Plugin mode: spiffe (exchange) or externalPKI (enrollment CA bundle)
     mode: spiffe
-    ## @param nodeAttestor.x509POP.svidPrefix What prefix to use when mode is spiffe
-    svidPrefix: /spire-exchange
+    ## @extra nodeAttestor.x509POP.caBundle CA bundle for externalPKI mode. Provide inline PEM contents or reference an existing ConfigMap.
+    caBundle:
+      ## @param nodeAttestor.x509POP.caBundle.bundle [nullable] PEM CA bundle contents. When set, the chart creates and mounts a ConfigMap.
+      bundle: ""
+      ## @param nodeAttestor.x509POP.caBundle.existingConfigMap [nullable] Name of a ConfigMap containing a `ca-bundle.pem` key with the PEM CA bundle.
+      existingConfigMap: ""
+    ## @param nodeAttestor.x509POP.spiffePrefix What prefix to use when mode is spiffe
+    spiffePrefix: "/spire-exchange/k8s${HELM_ADD_CLUSTER_NAME}/"
     ## @param nodeAttestor.x509POP.agentPathTemplate Override the default agent path template
     agentPathTemplate: ""
+    ## @param nodeAttestor.x509POP.groupTemplate Template used to derive a group, emitted as an `x509pop:group:<value>` selector.
+    groupTemplate: ""
+    ## @param nodeAttestor.x509POP.allowedGroups [array] Allowlist of group values that may be emitted as selectors. Required when groupTemplate is set.
+    allowedGroups: []
     ## @param nodeAttestor.x509POP.maxIntermediates Maximum number of intermediate certificates allowed in the certificate chain
     maxIntermediates: 4
     ## @param nodeAttestor.x509POP.maxRSAKeySize Maximum RSA key size in bits allowed in certificates
     maxRSAKeySize: 8192
     addClusterName:
-      ## @param nodeAttestor.x509POP.addClusterName.svidPrefix Suffix the cluster name onto the svidPrefix
-      svidPrefix: false
+      ## @param nodeAttestor.x509POP.addClusterName.spiffePrefix Suffix the cluster name onto the svidPrefix
+      spiffePrefix: true
       ## @param nodeAttestor.x509POP.addClusterName.agentPathTemplate Suffix the cluster name onto the agentPathTemplate
-      agentPathTemplate: false
+      agentPathTemplate: true
 
 # The secrets needed for this plugin are configured in the secrets: section
 bundlePublisher:
@@ -1330,6 +1583,25 @@ tornjak:
     #    hosts:
     #      - tornjak-backend.example.org
 
+  ## Gateway API exposure for the Tornjak backend. Route kind follows the tornjak
+  ## connectionType: non-http => TLSRoute (passthrough), http => HTTPRoute (edge).
+  gatewayAPI:
+    ## @param tornjak.gatewayAPI.enabled Flag to expose the Tornjak backend via Gateway API
+    enabled: false
+    ## @param tornjak.gatewayAPI.host Host name for the route. If no '.' in host, trustDomain is automatically appended.
+    host: "tornjak-backend"
+    ## @param tornjak.gatewayAPI.tlsSecret Secret with the TLS cert for edge termination (used when connectionType is http). Blank keeps passthrough.
+    tlsSecret: ""
+    ## @param tornjak.gatewayAPI.annotations [object] Annotations for the route (and its ListenerSet)
+    annotations: {}
+    listenerSet:
+      ## @param tornjak.gatewayAPI.listenerSet.enabled Manage a ListenerSet for this service's SNI listener. Null inherits global.spire.gatewayAPI.manageListenerSets.
+      enabled: null
+    ## @param tornjak.gatewayAPI.parentRefs [array] parentRefs used when ListenerSet management is disabled (direct attach)
+    parentRefs: []
+    ## @param tornjak.gatewayAPI.sectionName Listener sectionName override when attaching directly to a Gateway
+    sectionName: ""
+
   ## @param tornjak.startupProbe.failureThreshold Failure threshold count
   ## @param tornjak.startupProbe.initialDelaySeconds Initial delay seconds
   ## @param tornjak.startupProbe.periodSeconds Period seconds
@@ -1418,7 +1690,7 @@ trustSync:
     registry: ghcr.io
     repository: spiffe/spire-ha-agent/spire-trust-sync
     pullPolicy: IfNotPresent
-    tag: "0.0.21"
+    tag: "0.6.0"
 
   ## @param trustSync.resources [object] Resource requests and limits
   resources: {}
@@ -1467,10 +1739,10 @@ chown:
   ## @param chown.image.tag Overrides the image tag whose default is the chart appVersion
   ##
   image:
-    registry: ""
-    repository: busybox
+    registry: docker.io
+    repository: library/busybox
     pullPolicy: IfNotPresent
-    tag: 1.37.0-uclibc
+    tag: 1.38.0-uclibc
 
   ## @param chown.resources Specify resource needs as per https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
   resources: {}
@@ -1522,9 +1794,14 @@ tests:
       registry: cgr.dev
       repository: chainguard/bash
       pullPolicy: IfNotPresent
-      tag: latest@sha256:8d9119f064c7ab9b39845f4943bb52c103a8e21777ea9251e7bf4a31e4413169
+      tag: latest@sha256:2d2c16c60135177c694a1a013f403fba5c92252a7d0b7a02c5a875d2a69f45ec
 
 ## @param kubeConfigs [object] Manage additional kubeconfig files to talk to external Kubernetes clusters
+## Each entry sets exactly one of kubeConfig, kubeConfigBase64, externalSecret, or jwtSVIDExec. Use externalSecret
+## to reference a kubeconfig from an externally-managed Secret instead of embedding it in values; entries may
+## reference different Secrets and mix with inline ones. Use jwtSVIDExec to have the chart generate an
+## exec-credential kubeconfig that authenticates to the target cluster with short-lived SPIFFE JWT-SVIDs fetched
+## at call time by the exec plugin (see jwtSVIDExecConfig).
 kubeConfigs: {}
 # clustera:
 #   kubeConfig: |
@@ -1532,3 +1809,38 @@ kubeConfigs: {}
 #     xxxxx
 # clusterb:
 #   kubeConfigBase64: eXl5Cnl5eQo=
+# clusterc:
+#   externalSecret:
+#     name: my-kubeconfigs-secret   # name of the externally-managed Secret to read from
+#     key: clusterc                 # optional, defaults to the entry name
+# clusterd:
+#   jwtSVIDExec:
+#     server: https://clusterd-api.example.com:6443    # target apiserver URL
+#     certificateAuthorityData: LS0tLS1CRUdJ...        # apiserver CA bundle, base64-encoded PEM (kubeconfig certificate-authority-data)
+#     audience: k8s                                    # optional, JWT-SVID audience the target expects (default k8s)
+
+## @param jwtSVIDExecConfig.image.registry The OCI registry to pull the exec credential plugin image from
+## @param jwtSVIDExecConfig.image.repository The repository within the registry
+## @param jwtSVIDExecConfig.image.pullPolicy The image pull policy
+## @param jwtSVIDExecConfig.image.tag Overrides the image tag
+## @param jwtSVIDExecConfig.pluginPath The path of the plugin binary inside the plugin image, staged for exec by the kubeConfigs consumers
+## @param jwtSVIDExecConfig.spiffeID The SPIFFE ID the plugin mints a JWT-SVID for; a full spiffe:// URI, or a "/"-prefixed path expanded with the chart trust domain (e.g. /spire-root); required when any kubeConfigs entry uses jwtSVIDExec
+## Global wiring shared by every kubeConfigs entry that uses jwtSVIDExec. The plugin binary is staged from this
+## image into the shared plugins volume, and every such entry mints a JWT-SVID for spiffeID from the SPIRE Server
+## admin API socket, which is already mounted into the kubeConfigs consumers, so no agent Workload API socket is required.
+jwtSVIDExecConfig:
+  image:
+    registry: ghcr.io
+    repository: spiffe/k8s-spiffe-workload-jwt-exec-auth
+    pullPolicy: IfNotPresent
+    tag: "1.0.1"
+  pluginPath: /ko-app/cmd
+  spiffeID: "/spire-root"
+
+spireIdentityExchange:
+  ## @param spireIdentityExchange.enabled Enable the server side of the SPIRE Identity Exchange system
+  enabled: false
+
+spike:
+  ## @param spike.enabled Enable the server side of SPIKE
+  enabled: false
